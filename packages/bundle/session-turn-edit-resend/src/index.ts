@@ -13,10 +13,11 @@
  * @module @deepseek-ai/dsh-session-turn-edit-resend
  */
 
-import type { Context } from '@deepseek-ai/cordis'
+import { Service, type Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionSeq } from '@deepseek-ai/dsh-session/types'
+import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { findResendOperation, readResendJournal } from './journal.ts'
 import { editPromptContent, promptText, selectResendTarget } from './policy.ts'
@@ -24,9 +25,11 @@ import type { ResendTarget } from './policy.ts'
 import type {
   ResendBlocker,
   ResendEligibility,
+  ResendJournalState,
   ResendOperationRecord,
   ResendRequest,
   ResendSubmission,
+  ResendTurnState,
 } from './types.ts'
 import { resendJournalProjectionDefinition, resendTurnProjectionDefinition } from './projection.ts'
 
@@ -53,6 +56,8 @@ function identityOf(request: ResendRequest, target: ResendTarget): ResendOperati
 /** Host edit-and-resend admission over the `turnResend` Remote namespace. */
 export class SessionTurnEditResend extends TypertRemoteService {
   static inject = ['sessions', 'sessionProjections']
+  private turnProjection!: ProjectionHandle<ResendTurnState>
+  private journalProjection!: ProjectionHandle<ResendJournalState>
 
   /**
    * Register the `turnResend` Remote namespace on the Host context.
@@ -60,8 +65,11 @@ export class SessionTurnEditResend extends TypertRemoteService {
    */
   constructor(ctx: Context) {
     super(ctx, 'turnResend')
-    void ctx.sessionProjections.register(resendTurnProjectionDefinition)
-    void ctx.sessionProjections.register(resendJournalProjectionDefinition)
+  }
+
+  protected async [Service.init](): Promise<void> {
+    this.turnProjection = await this.ctx.sessionProjections.register(resendTurnProjectionDefinition)
+    this.journalProjection = await this.ctx.sessionProjections.register(resendJournalProjectionDefinition)
   }
 
   /**
@@ -221,10 +229,8 @@ export class SessionTurnEditResend extends TypertRemoteService {
    * @param session - session whose current state is read.
    * @returns the current turn facts.
    */
-  private turnState(session: Agent['session']): import('./types.ts').ResendTurnState {
-    const state = this.ctx.sessionProjections.stateOf(session, 'resendTurn')
-    if (state === undefined || state === null) throw new Error('resendTurn projection is not registered')
-    return state as import('./types.ts').ResendTurnState
+  private turnState(session: Agent['session']): ResendTurnState {
+    return this.turnProjection.stateOf(session)
   }
 
   /**
@@ -232,10 +238,8 @@ export class SessionTurnEditResend extends TypertRemoteService {
    * @param session - session whose current journal is read.
    * @returns the current operation facts.
    */
-  private journalState(session: Agent['session']): import('./types.ts').ResendJournalState {
-    const state = this.ctx.sessionProjections.stateOf(session, 'resendJournal')
-    if (state === undefined || state === null) throw new Error('resendJournal projection is not registered')
-    return state as import('./types.ts').ResendJournalState
+  private journalState(session: Agent['session']): ResendJournalState {
+    return this.journalProjection.stateOf(session)
   }
 }
 

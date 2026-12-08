@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Right sidebar tools",
+    "description": "Expose sidebar_open and browser_open tools to control the right sidebar."
+  }
+}

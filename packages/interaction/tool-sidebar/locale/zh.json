@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "右侧边栏工具",
+    "description": "向模型提供 sidebar_open 与 browser_open 工具以控制右侧边栏。"
+  }
+}

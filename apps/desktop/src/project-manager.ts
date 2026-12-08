@@ -25,13 +25,14 @@ import {
 import type { DesktopPaths } from './paths.ts'
 import type { DesktopRelease } from './release.ts'
 import { readDesktopRuntime } from './runtime-tree.ts'
-import { initProfile, removeLinkProjections, sanitizeProfile } from '@deepseek-ai/dsh-app-boot'
+import { initProfile, readProfileManifest, writeProfileBundles, removeLinkProjections, sanitizeProfile } from '@deepseek-ai/dsh-app-boot'
 import { ON_DEMAND_BUNDLES, PROFILE_TEMPLATES, type ProfileTemplate } from '@deepseek-ai/dsh-official-bundles'
 
 const PROJECT_NAME = '@deepseek-ai/dsh-desktop-runtime'
 const DSH_PACKAGE = '@deepseek-ai/dsh'
 const CORE_BUILD_PACKAGE = '@deepseek-ai/dsh-subprocess-local'
 const WEB_PROFILE = PROFILE_TEMPLATES.web as ProfileTemplate
+const DESKTOP_BUNDLES = [...WEB_PROFILE.bundles, DESKTOP_HOST_PACKAGE]
 const WORKSPACE_SETTINGS = 'nodeLinker: hoisted\nautoInstallPeers: false\n'
 function writeJson(path: string, value: unknown): void {
   writeFileSync(path, `${JSON.stringify(value, undefined, 2)}\n`, { mode: 0o600 })
@@ -105,6 +106,33 @@ function isExactVersion(value: string): boolean {
   return parsed !== null && value === `${parsed.version}${parsed.build.length === 0 ? '' : `+${parsed.build.join('.')}`}`
 }
 
+function readTextOrUndefined(path: string): string | undefined {
+  try {
+    return readFileSync(path, 'utf8')
+  } catch (_error: unknown) {
+    // Unreadable backup files are skipped so older backups remain usable.
+    return undefined
+  }
+}
+
+function readJsonOrUndefined(path: string): unknown {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch (_error: unknown) {
+    // Missing or unreadable profile files fall back to empty defaults during recovery.
+    return undefined
+  }
+}
+
+function readDirOrUndefined(path: string): string[] | undefined {
+  try {
+    return readdirSync(path)
+  } catch (_error: unknown) {
+    // Unreadable profile directories carry no recoverable backup list.
+    return undefined
+  }
+}
+
 /**
  * Read the version of one package the profile actually installed.
  * @param projectDir - Profile directory.
@@ -113,13 +141,9 @@ function isExactVersion(value: string): boolean {
  */
 function installedPackageVersion(projectDir: string, name: string): string | undefined {
   const manifestPath = join(projectDir, 'node_modules', ...name.split('/'), 'package.json')
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(manifestPath, 'utf8'))
-    if (isRecord(parsed) && typeof parsed.version === 'string' && isExactVersion(parsed.version)) {
-      return parsed.version
-    }
-  } catch {
-    // The package is not installed under this profile.
+  const parsed = readJsonOrUndefined(manifestPath)
+  if (isRecord(parsed) && typeof parsed.version === 'string' && isExactVersion(parsed.version)) {
+    return parsed.version
   }
   return undefined
 }
@@ -135,40 +159,28 @@ function installedPackageVersion(projectDir: string, name: string): string | und
 export function ensureCompatibilityExemptions(projectDir: string, runtimeVersion: string): void {
   const compatPath = join(projectDir, 'compatibility.json')
   const exemptions: Record<string, string[]> = {}
-  if (existsSync(compatPath)) {
-    try {
-      const parsed: unknown = JSON.parse(readFileSync(compatPath, 'utf8'))
-      if (isRecord(parsed)) {
-        for (const [key, value] of Object.entries(parsed)) {
-          if (isStringArray(value)) {
-            exemptions[key] = [...value]
-          }
-        }
+  const compatParsed = existsSync(compatPath) ? readJsonOrUndefined(compatPath) : undefined
+  if (isRecord(compatParsed)) {
+    for (const [key, value] of Object.entries(compatParsed)) {
+      if (isStringArray(value)) {
+        exemptions[key] = [...value]
       }
-    } catch {
-      // Treat unreadable compatibility file as empty
     }
   }
 
   const manifestPath = join(projectDir, 'package.json')
   const packageDeps: string[] = []
-  if (existsSync(manifestPath)) {
-    try {
-      const manifest: unknown = JSON.parse(readFileSync(manifestPath, 'utf8'))
-      if (isRecord(manifest)) {
-        const manifestsToInspect = [manifest.dependencies, manifest.optionalDependencies, manifest.peerDependencies]
-        for (const depMap of manifestsToInspect) {
-          if (isRecord(depMap)) {
-            for (const [name, versionSpec] of Object.entries(depMap)) {
-              if (typeof versionSpec === 'string' && name.startsWith('@deepseek-ai/') && versionSpec.length > 0) {
-                packageDeps.push(`${name}@${versionSpec}`)
-              }
-            }
+  const manifest = existsSync(manifestPath) ? readJsonOrUndefined(manifestPath) : undefined
+  if (isRecord(manifest)) {
+    const manifestsToInspect = [manifest.dependencies, manifest.optionalDependencies, manifest.peerDependencies]
+    for (const depMap of manifestsToInspect) {
+      if (isRecord(depMap)) {
+        for (const [name, versionSpec] of Object.entries(depMap)) {
+          if (typeof versionSpec === 'string' && name.startsWith('@deepseek-ai/') && versionSpec.length > 0) {
+            packageDeps.push(`${name}@${versionSpec}`)
           }
         }
       }
-    } catch {
-      // Ignore unparseable manifest
     }
   }
 
@@ -211,28 +223,24 @@ export function ensureCompatibilityExemptions(projectDir: string, runtimeVersion
 export function cleanUninstalledOnDemandBundles(projectDir: string): void {
   const manifestPath = join(projectDir, 'package.json')
   if (!existsSync(manifestPath)) return
-  try {
-    const manifest: unknown = JSON.parse(readFileSync(manifestPath, 'utf8'))
-    if (!isRecord(manifest)) return
-    const dsh = manifest.dsh
-    if (!isRecord(dsh)) return
-    const profile = dsh.profile
-    if (!isRecord(profile) || !Array.isArray(profile.bundles)) return
-    const bundles = profile.bundles as unknown[]
-    const deps = isRecord(manifest.dependencies) ? manifest.dependencies : {}
-    const filtered = bundles.filter((bundle) => {
-      if (typeof bundle !== 'string') return false
-      if (ON_DEMAND_BUNDLES.includes(bundle)) {
-        return Object.hasOwn(deps, bundle) || existsSync(join(projectDir, 'node_modules', bundle))
-      }
-      return true
-    })
-    if (filtered.length !== bundles.length) {
-      profile.bundles = filtered
-      writeJson(manifestPath, manifest)
+  const manifest = readJsonOrUndefined(manifestPath)
+  if (!isRecord(manifest)) return
+  const dsh = manifest.dsh
+  if (!isRecord(dsh)) return
+  const profile = dsh.profile
+  if (!isRecord(profile) || !Array.isArray(profile.bundles)) return
+  const bundles = profile.bundles as unknown[]
+  const deps = isRecord(manifest.dependencies) ? manifest.dependencies : {}
+  const filtered = bundles.filter((bundle) => {
+    if (typeof bundle !== 'string') return false
+    if (ON_DEMAND_BUNDLES.includes(bundle)) {
+      return Object.hasOwn(deps, bundle) || existsSync(join(projectDir, 'node_modules', bundle))
     }
-  } catch {
-    // Leave invalid manifest for standard error handling
+    return true
+  })
+  if (filtered.length !== bundles.length) {
+    profile.bundles = filtered
+    writeJson(manifestPath, manifest)
   }
 }
 
@@ -298,12 +306,8 @@ export function migrateRecoveredPatch(projectDir: string): void {
   // 'web' still needs the missing ones back.
   if (USER_CONFIG_PATCH_IDS.every(id => activeBlocks.has(id))) return
 
-  let files: string[]
-  try {
-    files = readdirSync(projectDir)
-  } catch {
-    return
-  }
+  const files = readDirOrUndefined(projectDir)
+  if (files === undefined) return
 
   const backupFiles = files
     .filter(f => f.startsWith('cordis.patch.yml.bak-'))
@@ -312,7 +316,8 @@ export function migrateRecoveredPatch(projectDir: string): void {
       try {
         const stat = statSync(fullPath)
         return { name, path: fullPath, mtimeMs: stat.mtimeMs }
-      } catch {
+      } catch (_error: unknown) {
+        // Skip disappearing backup entries while scanning the profile directory.
         return undefined
       }
     })
@@ -321,15 +326,12 @@ export function migrateRecoveredPatch(projectDir: string): void {
 
   let backupBlocks: Map<string, string> | undefined
   for (const backup of backupFiles) {
-    try {
-      const content = readFileSync(backup.path, 'utf8')
-      const blocks = extractPatchBlocks(content)
-      if (blocks.has('llm-pi-ai')) {
-        backupBlocks = blocks
-        break
-      }
-    } catch {
-      // Continue to next backup
+    const content = readTextOrUndefined(backup.path)
+    if (content === undefined) continue
+    const blocks = extractPatchBlocks(content)
+    if (blocks.has('llm-pi-ai')) {
+      backupBlocks = blocks
+      break
     }
   }
 
@@ -372,7 +374,7 @@ export class DesktopProjectManager {
    * @returns Backup path after the locked profile write, or undefined if the patch was absent.
    */
   async disableAllPlugins(): Promise<string | undefined> {
-    return this.withLock(() => sanitizeProfile('dsh', this.paths.profile, WEB_PROFILE.bundles))
+    return this.withLock(() => sanitizeProfile('dsh', this.paths.profile, DESKTOP_BUNDLES))
   }
 
   /**
@@ -440,7 +442,7 @@ export function createRuntimeProjectMetadata(projectDir: string, release: Deskto
     private: true,
     version: '0.0.0',
     dependencies: desktopCorePackageOverrides(packageSet),
-    dsh: { profile: { bundles: [...WEB_PROFILE.bundles] } },
+    dsh: { profile: { bundles: [...DESKTOP_BUNDLES] } },
   }
   writeJson(join(projectDir, 'package.json'), manifest)
   writeFileSync(
@@ -465,13 +467,20 @@ export function createDevelopmentProjectMetadata(projectDir: string, release: De
       [DSH_PACKAGE]: release.version,
       [DESKTOP_HOST_PACKAGE]: release.version,
     },
-    dsh: { profile: { bundles: [...WEB_PROFILE.bundles] } },
+    dsh: { profile: { bundles: [...DESKTOP_BUNDLES] } },
   }
   writeJson(join(projectDir, 'package.json'), manifest)
   writeFileSync(join(projectDir, 'pnpm-workspace.yaml'), workspaceFile(), { mode: 0o600 })
 }
 
-/** Create the first external plugin profile without running a package manager. */
+/** Initialize the desktop profile and retain its private bundle in existing compositions. */
 export function createPluginProfile(projectDir: string): void {
-  initProfile(projectDir, WEB_PROFILE.bundles)
+  initProfile(projectDir, DESKTOP_BUNDLES)
+  const manifest = readProfileManifest('dsh', projectDir)
+  const bundles = manifest.dsh?.profile?.bundles ?? []
+  if (bundles.includes(DESKTOP_HOST_PACKAGE)) return
+  const hostIndex = bundles.findLastIndex(name => WEB_PROFILE.bundles.includes(name)) + 1
+  writeProfileBundles(projectDir, manifest, [
+    ...bundles.slice(0, hostIndex), DESKTOP_HOST_PACKAGE, ...bundles.slice(hostIndex),
+  ])
 }

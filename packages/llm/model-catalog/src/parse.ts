@@ -122,7 +122,8 @@ function channelControl(
     ...(toggle ? { toggle: true } : {}),
     ...(budget ? { budget: true } : {}),
   }
-  return toggle ? { type: 'toggle', ...(budget ? { budget: true } : {}) } : { type: 'none' }
+  if (toggle) return { type: 'toggle', ...(budget ? { budget: true } : {}) }
+  return { type: 'none' }
 }
 
 /**
@@ -176,17 +177,25 @@ export function parseCatalogDocument(document: unknown): ParsedCatalog {
         ? providerModel.canonical_model_id
         : undefined
       if (declared !== undefined || canonicalId !== undefined) {
-        channels.push({
-          namespace,
-          model,
-          ...declared === undefined ? {} : {
+        let declaredEfforts: { efforts?: readonly string[] } = {}
+        let declaredFields: Partial<Pick<ChannelEfforts, 'reasoningControl' | 'toggle' | 'budget' | 'efforts'>> = {}
+        if (declared !== undefined) {
+          if (declared.efforts !== undefined) {
+            declaredEfforts = { efforts: declared.efforts }
+          } else if (declared.type === 'none') {
+            declaredEfforts = { efforts: [] }
+          }
+          declaredFields = {
             reasoningControl: declared.type,
             ...(declared.toggle === true ? { toggle: true } : {}),
             ...(declared.budget === true ? { budget: true } : {}),
-            ...(declared.efforts === undefined
-              ? declared.type === 'none' ? { efforts: [] } : {}
-              : { efforts: declared.efforts }),
-          },
+            ...declaredEfforts,
+          }
+        }
+        channels.push({
+          namespace,
+          model,
+          ...declaredFields,
           ...(typeof provider?.api === 'string' && provider.api.length > 0 ? { apiURL: provider.api } : {}),
           ...(canonicalId === undefined ? {} : { canonicalId }),
         })

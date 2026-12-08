@@ -43,6 +43,7 @@ describe('ui-sidebar-right sidebar_open live event listener', () => {
       pin: vi.fn(),
     }
 
+    ctx.provide('contextMenus', { register: () => () => {}, open: vi.fn() } as never)
     ctx.provide('slots', slots as never)
     ctx.provide('locale', locale as never)
     ctx.provide('shortcuts', shortcuts as never)
@@ -50,6 +51,7 @@ describe('ui-sidebar-right sidebar_open live event listener', () => {
     ctx.provide('resources', resources as never)
     ctx.provide('sessions', sessions as never)
     ctx.provide('uiSession', { adapter: { current } } as never)
+    ctx.provide('uiResponsive', {} as never)
 
     const fiber = ctx.plugin({ inject: [...inject], apply })
     await fiber.await()

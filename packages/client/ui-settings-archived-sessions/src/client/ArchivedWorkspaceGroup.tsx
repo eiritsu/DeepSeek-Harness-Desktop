@@ -8,7 +8,7 @@ import {
   IconTrashOutlineRegular,
   IconUnarchiveOutlineRegular,
   Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ArchivedSessionRow, ArchivedWorkspaceGroup as Group } from './archived-view.ts'
 import type { ArchivedTranslate } from './locales.ts'

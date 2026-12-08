@@ -1,9 +1,9 @@
 /** The permanent-delete menu entry and its frame-wide confirmation dialog. */
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import type { WorkspaceSessionDeleteError } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import {
   Button, IconTrashOutlineRegular, MenuItemButton, Modal,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {
   DeleteSessionInjected, SessionDeleteDialogInjected, SessionDeleteDialogProps, SessionDeleteRequest,
   SessionMenuItemProps,
@@ -15,15 +15,16 @@ export function DeleteSessionMenuItem({
   sessionId, displayTitle, useMenuOpenState, requestSessionDelete, t,
 }: SessionMenuItemProps<DeleteSessionInjected>) {
   const [, setMenuOpen] = useMenuOpenState()
+  const handleSelect = useCallback((): void => {
+    setMenuOpen(false)
+    requestSessionDelete(sessionId, displayTitle)
+  }, [displayTitle, requestSessionDelete, sessionId, setMenuOpen])
   return (
     <MenuItemButton
       icon={<IconTrashOutlineRegular />}
       danger
       separatorBefore
-      onSelect={() => {
-        setMenuOpen(false)
-        requestSessionDelete(sessionId, displayTitle)
-      }}
+      onSelect={handleSelect}
     >
       {t('menu.deleteSession')}
     </MenuItemButton>
@@ -55,10 +56,10 @@ function DeleteConfirmForm({ request, deleteSession, onSettle, t }: {
 }) {
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const close = () => {
+  const close = useCallback((): void => {
     if (!deleting) onSettle()
-  }
-  const confirm = () => {
+  }, [deleting, onSettle])
+  const confirm = useCallback((): void => {
     setDeleting(true)
     setError(null)
     deleteSession(request.sessionId).then(() => {
@@ -68,7 +69,7 @@ function DeleteConfirmForm({ request, deleteSession, onSettle, t }: {
       setDeleting(false)
       setError(deleteFailureMessage(reason, t))
     })
-  }
+  }, [deleteSession, onSettle, request.sessionId, t])
   return (
     <Modal
       open

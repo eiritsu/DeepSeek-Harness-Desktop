@@ -4,8 +4,8 @@
  * the same way; only the words belong to this page's dictionary.
  */
 
-import { relativeTime } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { RelativeTimeUnit } from '@deepseek-ai/dsh-client-ui-primitives'
+import { relativeTime } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { RelativeTimeUnit } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import type { ArchivedSessionsLocaleKey, ArchivedTranslate } from './locales.ts'
 

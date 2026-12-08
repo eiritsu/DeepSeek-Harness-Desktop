@@ -7,25 +7,31 @@
 
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { createUserMessage, LlmRuntime } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, Message } from '@deepseek-ai/dsh-llm'
-import SessionStore, { Session, SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import { type Session, type SessionEvent, SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import SessionProjectionRegistry, { type ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import SessionTurnEditResend from '../src/index.ts'
-import type { ResendOperationId, ResendRequest } from '../src/types.ts'
+import { resendJournalProjectionDefinition, resendTurnProjectionDefinition } from '../src/projection.ts'
+import type { ResendJournalState, ResendOperationId, ResendRequest, ResendTurnState } from '../src/types.ts'
 import { findResendOperation, readResendJournal } from '../src/journal.ts'
 import { editPromptContent, selectResendTarget } from '../src/policy.ts'
 import { HANG, MockAdapter, type ScriptEntry, SILENT_HANG, textResponse, toolCallResponse } from './mock-adapter.ts'
 
 const NEVER_ABORTED = new AbortController().signal
+const projectionsByCtx = new WeakMap<Context, {
+  turn: ProjectionHandle<ResendTurnState>
+  journal: ProjectionHandle<ResendJournalState>
+}>()
 
 async function harness(script: ConstructorParameters<typeof MockAdapter>[0]): Promise<{
   ctx: Context
@@ -34,14 +40,18 @@ async function harness(script: ConstructorParameters<typeof MockAdapter>[0]): Pr
 }> {
   const ctx = new Context()
   await ctx.plugin(LlmRuntime)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(AgentLoop, { agents: [] })
   await ctx.plugin(SessionTurnEditResend)
+  const turn = await ctx.sessionProjections.register(resendTurnProjectionDefinition)
+  const journal = await ctx.sessionProjections.register(resendJournalProjectionDefinition)
+  projectionsByCtx.set(ctx, { turn, journal })
   const adapter = new MockAdapter(script)
   ctx.llm.registerAdapter(['mock'], adapter)
   const agent = await ctx.agentLoop.create(SessionId('resend-host'), { provider: 'mock', model: 'mock' })
@@ -81,27 +91,23 @@ function conversation(agent: Agent): string[] {
 
 /** Turn every recorded operation of the session into a comparable entry. */
 function journalOf(ctx: Context, agent: Agent): readonly unknown[] {
-  const state = ctx.sessionProjections.stateOf(agent.session, 'resendJournal')
-  if (state === undefined || state === null) throw new Error('resendJournal projection is not registered')
-  return readResendJournal(state as import('../src/types.ts').ResendJournalState)
+  return journalFor(ctx, agent.session)
 }
 
-function turnStateOf(ctx: Context, agent: Agent): import('../src/types.ts').ResendTurnState {
-  const state = ctx.sessionProjections.stateOf(agent.session, 'resendTurn')
-  if (state === undefined || state === null) throw new Error('resendTurn projection is not registered')
-  return state as import('../src/types.ts').ResendTurnState
+function turnStateOf(ctx: Context, agent: Agent): ResendTurnState {
+  return turnStateFor(ctx, agent.session)
 }
 
 function journalFor(ctx: Context, session: Session) {
-  const state = ctx.sessionProjections.stateOf(session, 'resendJournal')
-  if (state === undefined || state === null) throw new Error('resendJournal projection is not registered')
-  return readResendJournal(state as import('../src/types.ts').ResendJournalState)
+  const handles = projectionsByCtx.get(ctx)
+  if (handles === undefined) throw new Error('resendJournal projection is not registered')
+  return readResendJournal(handles.journal.stateOf(session))
 }
 
-function turnStateFor(ctx: Context, session: Session): import('../src/types.ts').ResendTurnState {
-  const state = ctx.sessionProjections.stateOf(session, 'resendTurn')
-  if (state === undefined || state === null) throw new Error('resendTurn projection is not registered')
-  return state as import('../src/types.ts').ResendTurnState
+function turnStateFor(ctx: Context, session: Session): ResendTurnState {
+  const handles = projectionsByCtx.get(ctx)
+  if (handles === undefined) throw new Error('resendTurn projection is not registered')
+  return handles.turn.stateOf(session)
 }
 
 describe('edit and resend eligibility', () => {
@@ -694,7 +700,10 @@ describe('journal across restart', () => {
     // A resumed Host reads the operation from the replayed log rather than its
     // predecessor's memory; `admitted` is proved by the surface replacement, so
     // the identity is never sent to the model twice.
-    const restored = Session.create(SessionId('resend-host-restart'), agent.session.snapshotEvents())
+    const restored = await createLiveSession(ctx, {
+      id: SessionId('resend-host-restart'),
+      seed: agent.session.snapshotEvents(),
+    })
     expect(selectResendTarget(restored, turnStateFor(ctx, restored))).toMatchObject({
       eligible: true,
       target: { prompt: { content: [{ type: 'text', text: 'edited question' }] } },
@@ -729,7 +738,10 @@ describe('journal across restart', () => {
       endSeq: replacement.endSeq,
     })
 
-    const restored = Session.create(SessionId('resend-host-uncertain'), agent.session.snapshotEvents())
+    const restored = await createLiveSession(ctx, {
+      id: SessionId('resend-host-uncertain'),
+      seed: agent.session.snapshotEvents(),
+    })
     expect(journalFor(ctx, restored)).toMatchObject([
       { operationId: 'op-uncertain', outcome: 'uncertain' },
     ])
@@ -769,11 +781,11 @@ describe('durable commit order', () => {
       && event.data.inserted.some(message => message.id === startedEvent.data.messageId))).toBe(false)
 
     // Each prefix reports exactly what the log proves.
-    expect(journalFor(ctx, Session.create(SessionId('order-requested'), prefixes[0]!.events)))
+    expect(journalFor(ctx, await createLiveSession(ctx, { id: SessionId('order-requested'), seed: prefixes[0]!.events })))
       .toMatchObject([{ operationId: 'op-order', outcome: 'pending' }])
-    expect(journalFor(ctx, Session.create(SessionId('order-started'), started.events)))
+    expect(journalFor(ctx, await createLiveSession(ctx, { id: SessionId('order-started'), seed: started.events })))
       .toMatchObject([{ operationId: 'op-order', outcome: 'uncertain' }])
-    expect(journalFor(ctx, Session.create(SessionId('order-admitted'), prefixes[2]!.events)))
+    expect(journalFor(ctx, await createLiveSession(ctx, { id: SessionId('order-admitted'), seed: prefixes[2]!.events })))
       .toMatchObject([{ operationId: 'op-order', outcome: 'admitted' }])
     expect(adapter.requests).toHaveLength(2)
   })

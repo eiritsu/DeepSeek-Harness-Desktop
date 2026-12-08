@@ -56,15 +56,6 @@ export function selectResendTarget(
       candidate = fromPrompts
     } else if (state.prompt !== null && state.prompt.seq === targetSeq) {
       candidate = { seq: state.prompt.seq, turn: state.latestStart?.turn ?? 1, message: state.prompt.message }
-    } else {
-      const ev = session.eventAt(targetSeq)
-      if (ev?.type === 'user/message') {
-        const msg = ev.data
-        const sourceKind = (msg.source as { kind?: unknown }).kind
-        if (sourceKind !== 'compact-checkpoint') {
-          candidate = { seq: targetSeq, turn: state.latestStart?.turn ?? 1, message: msg }
-        }
-      }
     }
   } else {
     const surfacePrompts = state.prompts.filter(p => session.surface.nodes.includes(p.seq))
@@ -74,18 +65,6 @@ export function selectResendTarget(
       candidate = state.prompts.at(-1)
     } else if (state.prompt !== null) {
       candidate = { seq: state.prompt.seq, turn: state.latestStart?.turn ?? 1, message: state.prompt.message }
-    } else {
-      for (let s = session.seq - 1; s >= 0; s--) {
-        const ev = session.eventAt(s as SessionSeq)
-        if (ev?.type === 'user/message') {
-          const msg = ev.data
-          const sourceKind = (msg.source as { kind?: unknown }).kind
-          if (sourceKind !== 'compact-checkpoint') {
-            candidate = { seq: s as SessionSeq, turn: state.latestStart?.turn ?? 1, message: msg }
-            break
-          }
-        }
-      }
     }
   }
 
@@ -93,7 +72,7 @@ export function selectResendTarget(
 
   const surfaceNodes = session.surface.nodes
   const headSeq = surfaceNodes[0]
-  const firstReplaceableIdx = (headSeq !== undefined && session.eventAt(headSeq)?.type === 'system/message')
+  const firstReplaceableIdx = (headSeq !== undefined && state.systemSeqs.includes(headSeq))
     ? 1
     : 0
   const replaceableNodes = surfaceNodes.slice(firstReplaceableIdx)

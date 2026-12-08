@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "右サイドバーツール",
+    "description": "右サイドバーを制御する sidebar_open と browser_open ツールを提供します。"
+  }
+}

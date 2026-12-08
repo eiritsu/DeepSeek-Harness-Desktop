@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Outils de barre latérale droite",
+    "description": "Fournit les outils sidebar_open et browser_open pour contrôler la barre latérale droite."
+  }
+}

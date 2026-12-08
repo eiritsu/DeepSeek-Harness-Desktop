@@ -6,7 +6,7 @@
 
 import type { MessageId } from '@deepseek-ai/dsh-llm'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
-import type { Session, SessionEventMap, UserMessage } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionEventMap, UserMessage } from '@deepseek-ai/dsh-session'
 import type {
   AgentEventDispatch,
   Inbox as InboxContract,
@@ -17,109 +17,167 @@ import type {
   SurfaceReplacements,
 } from '@deepseek-ai/dsh-agent'
 import { z } from 'zod'
-import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 
-/** Wire validation for pending agent input reconstructed from durable inbox splices. */
-export const inboxProjectionSchema: z.ZodType<InboxState> = z.object({
-  'next-turn': z.array(z.custom<UserMessage>()).readonly(),
-  'next-step': z.array(z.custom<UserMessage>()).readonly(),
-  replacements: z.record(z.string(), z.custom<SurfaceReplacement>()).readonly().optional(),
+const messages = z.array(z.custom<UserMessage>(
+  value => typeof value === 'object' && value !== null && typeof Reflect.get(value, 'id') === 'string',
+)).readonly()
+
+const inboxProjectionSchema = z.object({
+  'next-turn': messages,
+  'next-step': messages,
 }).readonly()
 
-/**
- * Wire validation for the delivered pending value. A queued resend's surface
- * range is admitted by the host driver and has no client consumer, so the wire
- * carries only the two pending lists as lossless JSON.
- */
-export const inboxWireSchema: z.ZodType<InboxWireState> = z.object({
-  'next-turn': z.array(z.custom<JsonValue>()).readonly(),
-  'next-step': z.array(z.custom<JsonValue>()).readonly(),
+const replacementsSchema = z.record(z.string(), z.custom<SurfaceReplacement>()).readonly()
+
+/** Claims for an unopened step: the current batch, and the batch an interrupted turn left behind. */
+const inboxClaimSchema = z.object({
+  pending: messages,
+  interrupted: messages,
+  replacements: replacementsSchema.optional(),
 }).readonly()
 
-/**
- * Fold one normalized splice, keeping each pending resend's surface range under
- * the identity of the message that carries it. A range leaves the pending value
- * with the message it belongs to, whether that message was removed, replaced in
- * place, or claimed.
- * @param state - pending input before the splice.
- * @param target - pending list the splice mutates.
- * @param start - validated splice position.
- * @param removedCount - validated number of removed messages.
- * @param inserted - messages inserted at the resolved position.
- * @param replacements - surface ranges this event records for inserted messages.
- * @returns the next pending value.
- */
-function applySplice(
-  state: InboxState,
-  target: InboxTarget,
-  start: number,
-  removedCount: number,
-  inserted: readonly UserMessage[],
-  replacements: SurfaceReplacements | undefined,
-): InboxState {
-  const pending = state[target]
-  const removedIds = new Set<string>(pending.slice(start, start + removedCount).map(message => message.id))
-  const next: Record<string, SurfaceReplacement> = {}
-  for (const [id, replacement] of Object.entries(state.replacements ?? {})) {
-    if (!removedIds.has(id)) next[id] = replacement
+/** `queues` is the wire view; one object lets the view reuse its reference across claim-only changes. */
+const inboxStateSchema = z.object({
+  queues: inboxProjectionSchema,
+  claim: inboxClaimSchema,
+  replacements: replacementsSchema.optional(),
+}).readonly()
+
+/** Pending queues, queued resend replacements, and the claims for an unopened step. */
+export type InboxProjectionState = z.infer<typeof inboxStateSchema>
+
+type InboxSplice = SessionEventMap['agent/inbox/spliced']
+
+/** Apply a normalized splice and check message identities across both queues. */
+function spliceQueue(inbox: InboxState, splice: InboxSplice, removedCount: number) {
+  const { target, start, inserted } = splice
+  const queue = inbox[target].slice()
+  const removed = queue.splice(start, removedCount, ...inserted)
+  const queues = { ...inbox, [target]: queue }
+  const ids = new Set<MessageId>()
+  for (const pending of [queues['next-turn'], queues['next-step']]) {
+    for (const { id } of pending) {
+      if (ids.has(id)) throw new Error(`message "${id}" is already pending`)
+      ids.add(id)
+    }
   }
-  for (const [id, replacement] of Object.entries(replacements ?? {})) next[id] = replacement
-  return {
-    'next-turn': target === 'next-turn' ? pending.toSpliced(start, removedCount, ...inserted) : state['next-turn'],
-    'next-step': target === 'next-step' ? pending.toSpliced(start, removedCount, ...inserted) : state['next-step'],
-    replacements: next,
+  return { queues, removed }
+}
+
+function dropReplacementKeys(
+  record: SurfaceReplacements | undefined,
+  keys: Iterable<string>,
+): Record<string, SurfaceReplacement> {
+  const drop = new Set(keys)
+  const next: Record<string, SurfaceReplacement> = {}
+  for (const [id, replacement] of Object.entries(record ?? {})) {
+    if (!drop.has(id)) next[id] = replacement
+  }
+  return next
+}
+
+function foldInboxSplice(state: InboxProjectionState, event: SessionEvent<'agent/inbox/spliced'>): InboxProjectionState {
+  const { data: splice, seq } = event
+  try {
+    const { start, target, inserted, outcome } = splice
+    const removedCount = splice.removedCount ?? 0
+    const length = state.queues[target].length
+    if (!Number.isSafeInteger(start) || start < 0 || start > length
+      || !Number.isSafeInteger(removedCount) || removedCount < 0 || start + removedCount > length) {
+      throw new Error('invalid inbox splice')
+    }
+    const insertions = new Set<string>(inserted.map(message => message.id))
+    for (const id of Object.keys(splice.replacements ?? {})) {
+      if (!insertions.has(id)) throw new Error(`resend "${id}" is not an inserted message`)
+    }
+    const { queues, removed } = spliceQueue(state.queues, splice, removedCount)
+    const removedIds = removed.map(message => message.id)
+    const replacements = dropReplacementKeys(state.replacements, removedIds)
+    for (const [id, replacement] of Object.entries(splice.replacements ?? {})) {
+      replacements[id] = replacement
+    }
+    if (removed.length === 0) return { ...state, queues, replacements }
+    const { claim } = state
+    // A removal without an outcome records a claim, retaining any resend range until the step starts or ends.
+    if (outcome !== 'canceled') {
+      const claimReplacements: Record<string, SurfaceReplacement> = { ...(claim.replacements ?? {}) }
+      for (const id of removedIds) {
+        const replacement = state.replacements?.[id]
+        if (replacement !== undefined) claimReplacements[id] = replacement
+      }
+      return {
+        queues,
+        replacements,
+        claim: { ...claim, pending: [...claim.pending, ...removed], replacements: claimReplacements },
+      }
+    }
+
+    const discarded = new Set(removedIds)
+    for (const { id } of inserted) discarded.delete(id)
+    const keep = (message: UserMessage) => !discarded.has(message.id)
+    return {
+      queues,
+      replacements,
+      claim: {
+        pending: claim.pending.filter(keep),
+        interrupted: claim.interrupted.filter(keep),
+        replacements: dropReplacementKeys(claim.replacements, discarded),
+      },
+    }
+  } catch (error: unknown) {
+    throw new Error(`invalid persisted inbox splice at session seq ${seq}`, { cause: error })
   }
 }
 
-/** Standard fold that reconstructs pending input and rejects invalid durable splice history. */
+/** The Session log stores losslessly serializable messages. Reuse the queue object for wire change detection. */
+function toInboxWireState(state: InboxState): InboxWireState {
+  return state as unknown as InboxWireState
+}
+
+/** Reconstruct the queues, resend ranges, and claim settlement from the same validated splices. */
 export const inboxProjectionDefinition = {
   key: 'inbox',
-  stateSchema: inboxProjectionSchema,
-  init: (): InboxState => ({ 'next-turn': [], 'next-step': [], replacements: {} }),
-  apply(state: InboxState, event) {
-    if (event.type !== 'agent/inbox/spliced') return state
-    const splice = event.data
-    try {
-      const inbox = state[splice.target]
-      const removedCount = splice.removedCount ?? 0
-      if (!Number.isSafeInteger(splice.start) || splice.start < 0 || splice.start > inbox.length
-        || !Number.isSafeInteger(removedCount) || removedCount < 0
-        || splice.start + removedCount > inbox.length) {
-        throw new Error('invalid inbox splice')
+  stateSchema: inboxStateSchema,
+  init: (): InboxProjectionState => ({
+    queues: { 'next-turn': [], 'next-step': [] },
+    claim: { pending: [], interrupted: [], replacements: {} },
+    replacements: {},
+  }),
+  apply(state: InboxProjectionState, event): InboxProjectionState {
+    switch (event.type) {
+      case 'agent/inbox/spliced':
+        return foldInboxSplice(state, event)
+      case 'step/start': {
+        if (state.claim.pending.length === 0) return state
+        const replacements = dropReplacementKeys(state.claim.replacements, state.claim.pending.map(m => m.id))
+        return { ...state, claim: { ...state.claim, pending: [], replacements } }
       }
-      const next = inbox.toSpliced(splice.start, removedCount, ...splice.inserted)
-      const ids = new Set<string>()
-      for (const message of splice.target === 'next-turn'
-        ? [...next, ...state['next-step']]
-        : [...state['next-turn'], ...next]) {
-        if (ids.has(message.id)) throw new Error(`message "${message.id}" is already pending`)
-        ids.add(message.id)
+      case 'turn/end': {
+        const { pending, interrupted } = state.claim
+        if (pending.length === 0 && interrupted.length === 0) return state
+        if (event.data.reason.kind === 'interrupted') {
+          const replacements = dropReplacementKeys(state.claim.replacements, interrupted.map(m => m.id))
+          return { ...state, claim: { pending: [], interrupted: pending, replacements } }
+        }
+        return { ...state, claim: { pending: [], interrupted: [], replacements: {} } }
       }
-      const insertions = new Set<string>(splice.inserted.map(message => message.id))
-      for (const id of Object.keys(splice.replacements ?? {})) {
-        if (!insertions.has(id)) throw new Error(`resend "${id}" is not an inserted message`)
+      case 'session/end-seed': {
+        // A fork inherits its parent's queue, never a claim the parent's turn left unopened.
+        const { pending, interrupted } = state.claim
+        if (event.data.inherited !== true || (pending.length === 0 && interrupted.length === 0)) return state
+        return { ...state, claim: { pending: [], interrupted: [], replacements: {} } }
       }
-      return applySplice(state, splice.target, splice.start, removedCount, splice.inserted, splice.replacements)
-    } catch (error: unknown) {
-      throw new Error(`invalid persisted inbox splice at session seq ${event.seq}`, { cause: error })
+      default:
+        // Other Session events leave the inbox unchanged.
+        return state
     }
   },
   wire: {
-    // Pending messages round-trip the session log as lossless JSON, so the wire
-    // value is the fold state's two pending lists. The schema owns the JSON-safe
-    // projection type, so validating here yields it without an unknown cast. The
-    // resend ranges stay on the host fold state and never reach a client consumer.
-    viewSchema: inboxWireSchema,
-    view: (state: InboxState): InboxWireState => inboxWireSchema.parse({
-      'next-turn': state['next-turn'],
-      'next-step': state['next-step'],
-    }),
+    viewSchema: inboxProjectionSchema as unknown as z.ZodType<InboxWireState>,
+    view: ({ queues }) => toInboxWireState(queues),
   },
-  // Version 2 adds `replacements` to the fold state. A version-1 cached row
-  // predates the field and would replay as a state without it, so it is
-  // discarded and refolded from the log rather than migrated.
-  stateVersion: 2,
-} satisfies ProjectionDefinition<'inbox', InboxState>
+  stateVersion: 4,
+} satisfies ProjectionDefinition<'inbox', InboxProjectionState>
 
 /**
  * The batch one proposed step claims, with the surface ranges its resends carry.
@@ -147,30 +205,67 @@ interface InboxMutation {
  * @param dispatch - agent-scoped notifications for Inbox lifecycle events.
  */
 export class ReactLoopInbox implements InboxContract {
+  /** Whether {@link clear} discarded the batch taken by the latest {@link claim}. */
+  private claimDiscarded = false
+
   constructor(
-    private readonly readState: () => InboxState,
+    private readonly readState: () => InboxProjectionState,
     private readonly session: Session,
     private readonly dispatch: AgentEventDispatch,
   ) {}
 
   /** Prompts awaiting individual turns. */
   get nextTurn(): readonly UserMessage[] {
-    return this.readState()['next-turn']
+    return this.readState().queues['next-turn']
   }
 
   /** Input awaiting the next step boundary. */
   get nextStep(): readonly UserMessage[] {
-    return this.readState()['next-step']
+    return this.readState().queues['next-step']
+  }
+
+  /**
+   * Return the batch claimed for an unopened step to the next-turn head when
+   * the turn ends before `step/start`, unless {@link clear} discarded it.
+   * Call before `turn/end` settles the claim.
+   * @throws when the Session refuses the return; the claim stays settled by `turn/end`.
+   */
+  returnClaims(): void {
+    if (!this.claimDiscarded) this.returnClaim('pending')
+  }
+
+  /** Return the claim an interrupted turn left for an unopened step; a no-op after a completed turn. */
+  restoreInterrupted(): void {
+    this.returnClaim('interrupted')
+  }
+
+  /** Prepend one claim list in order, skipping any occurrence already queued. */
+  private returnClaim(source: 'pending' | 'interrupted'): void {
+    const state = this.readState()
+    const claims = state.claim[source]
+    if (claims.length === 0) return
+    const queued = new Set([...state.queues['next-turn'], ...state.queues['next-step']].map(message => message.id))
+    const toReturn = claims.filter(message => !queued.has(message.id))
+    const returnedReplacements: Record<string, SurfaceReplacement> = {}
+    for (const message of toReturn) {
+      const replacement = state.claim.replacements?.[message.id]
+      if (replacement !== undefined) returnedReplacements[message.id] = replacement
+    }
+    this.splice(
+      'next-turn', 0, 0, toReturn,
+      Object.keys(returnedReplacements).length === 0 ? undefined : returnedReplacements,
+    )
   }
 
   /** Whether either pending-message list contains work. */
   get hasPending(): boolean {
-    const state = this.readState()
-    return state['next-turn'].length > 0 || state['next-step'].length > 0
+    const { queues } = this.readState()
+    return queues['next-turn'].length > 0 || queues['next-step'].length > 0
   }
 
   /** Durably cancel all pending input, clearing next-step before next-turn. */
   clear(): void {
+    this.claimDiscarded = true
     this.splice('next-step', 0, this.nextStep.length, [])
     this.splice('next-turn', 0, this.nextTurn.length, [])
   }
@@ -183,6 +278,7 @@ export class ReactLoopInbox implements InboxContract {
    * the surface ranges the claimed resends carry.
    */
   claim(target: InboxTarget, turn: number): ClaimedInput {
+    this.claimDiscarded = false
     const step = this.mutate('next-step', 0, this.nextStep.length, [], false)
     const claimed: UserMessage[] = [...step.removed]
     let replacements: SurfaceReplacements = {}
@@ -201,7 +297,7 @@ export class ReactLoopInbox implements InboxContract {
    * @param message - message to append.
    */
   append(target: InboxTarget, message: UserMessage): void {
-    this.splice(target, this.readState()[target].length, 0, [message])
+    this.splice(target, this.readState().queues[target].length, 0, [message])
   }
 
   /**
@@ -259,9 +355,9 @@ export class ReactLoopInbox implements InboxContract {
 
   /** Locate one pending identity across both owned lists. */
   private locate(messageId: MessageId): { target: InboxTarget; index: number } | undefined {
-    const state = this.readState()
+    const { queues } = this.readState()
     for (const target of ['next-turn', 'next-step'] as const) {
-      const index = state[target].findIndex(message => message.id === messageId)
+      const index = queues[target].findIndex(message => message.id === messageId)
       if (index >= 0) return { target, index }
     }
     return undefined
@@ -277,7 +373,7 @@ export class ReactLoopInbox implements InboxContract {
     replacements?: SurfaceReplacements,
   ): InboxMutation {
     const state = this.readState()
-    const inbox = state[target]
+    const inbox = state.queues[target]
     const truncatedStart = Math.trunc(start)
     const offset = Number.isNaN(truncatedStart) ? 0 : truncatedStart
     const actualStart = offset < 0
@@ -289,11 +385,12 @@ export class ReactLoopInbox implements InboxContract {
       inbox.length - actualStart,
     )
     if (actualDeleteCount === 0 && inserted.length === 0) return { removed: [], removedReplacements: {} }
+    const { queues } = state
     const candidate = inbox.toSpliced(actualStart, actualDeleteCount, ...inserted)
     const ids = new Set<string>()
     for (const message of target === 'next-turn'
-      ? [...candidate, ...state['next-step']]
-      : [...state['next-turn'], ...candidate]) {
+      ? [...candidate, ...queues['next-step']]
+      : [...queues['next-turn'], ...candidate]) {
       if (ids.has(message.id)) throw new Error(`message "${message.id}" is already pending`)
       ids.add(message.id)
     }
@@ -302,7 +399,7 @@ export class ReactLoopInbox implements InboxContract {
       if (!insertions.has(id)) throw new Error(`resend "${id}" is not an inserted message`)
     }
     const outcome = discardRemoved && actualDeleteCount > 0 ? 'canceled' as const : undefined
-    const splice: SessionEventMap['agent/inbox/spliced'] = {
+    const splice: InboxSplice = {
       target,
       start: actualStart,
       ...(actualDeleteCount === 0 ? {} : { removedCount: actualDeleteCount }),
@@ -310,7 +407,7 @@ export class ReactLoopInbox implements InboxContract {
       ...(outcome === undefined ? {} : { outcome }),
       ...(replacements === undefined ? {} : { replacements }),
     }
-    const removed = inbox.slice(actualStart, actualStart + actualDeleteCount)
+    const { removed } = spliceQueue(queues, splice, actualDeleteCount)
     const removedIds = new Set<string>(removed.map(message => message.id))
     const removedReplacements: Record<string, SurfaceReplacement> = {}
     for (const [id, replacement] of Object.entries(state.replacements ?? {})) {

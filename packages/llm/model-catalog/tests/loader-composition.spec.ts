@@ -420,7 +420,7 @@ describe('shared model catalog in the shipped composition', () => {
 
     expect(provider.requests).toHaveLength(3)
     const bodies = provider.requests as Record<string, unknown>[]
-    expect(bodies[0]).not.toHaveProperty('reasoning')
+    expect(bodies[0]).toMatchObject({ reasoning: { effort: 'none' } })
     expect(bodies[1]).toMatchObject({ reasoning: { effort: 'high' } })
     expect(bodies[2]).toMatchObject({ reasoning: { effort: 'none' } })
   }, 30_000)

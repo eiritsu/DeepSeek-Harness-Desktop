@@ -10,7 +10,7 @@
  * operations the sidebar performs.
  */
 
-import { useMemo, useState } from 'react'
+import { type ChangeEvent, useCallback, useMemo, useState } from 'react'
 import {
   Button,
   IconChevronDownOutlineRegular,
@@ -25,8 +25,8 @@ import {
   Menu,
   RiskConfirmation,
   Toast,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceId, WorkspaceSource, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller/default-workspace'
@@ -138,25 +138,26 @@ export function ArchivedSessionsSection({
   const trimmedQuery = query.trim()
   const filtering = trimmedQuery !== '' || effectiveFilter !== ALL_WORKSPACES
 
-  const scopeLabel = trimmedQuery !== ''
-    ? t('deleteAll.scope.search', { query: trimmedQuery })
-    : selected === undefined
-      ? t('deleteAll.scope.all')
-      : t('deleteAll.scope.workspace', { name: selected.title })
+  let scopeLabel = t('deleteAll.scope.all')
+  if (trimmedQuery !== '') {
+    scopeLabel = t('deleteAll.scope.search', { query: trimmedQuery })
+  } else if (selected !== undefined) {
+    scopeLabel = t('deleteAll.scope.workspace', { name: selected.title })
+  }
 
-  const toggleGroup = (key: string): void => {
+  const toggleGroup = useCallback((key: string): void => {
     setCollapsed((previous) => {
       const next = new Set(previous)
       if (!next.delete(key)) next.add(key)
       return next
     })
-  }
+  }, [])
 
-  const report = (text: string, success: boolean): void => {
+  const report = useCallback((text: string, success: boolean): void => {
     setNotice(previous => ({ seq: (previous?.seq ?? 0) + 1, text, success }))
-  }
+  }, [])
 
-  const runRestore = async (row: ArchivedSessionRow): Promise<void> => {
+  const runRestore = useCallback(async (row: ArchivedSessionRow): Promise<void> => {
     setBusy(previous => new Set(previous).add(row.sessionId))
     try {
       await unarchiveSession(row.sessionId)
@@ -170,9 +171,9 @@ export function ArchivedSessionsSection({
         return next
       })
     }
-  }
+  }, [report, t, unarchiveSession])
 
-  const runDelete = async (row: ArchivedSessionRow): Promise<void> => {
+  const runDelete = useCallback(async (row: ArchivedSessionRow): Promise<void> => {
     setBusy(previous => new Set(previous).add(row.sessionId))
     setDeleteRunning(true)
     try {
@@ -194,9 +195,9 @@ export function ArchivedSessionsSection({
       // rather than a carried-over tick.
       setDeleteAcknowledged(false)
     }
-  }
+  }, [deleteSession, report, t])
 
-  const runBulkDelete = async (scope: DeleteArchivedScope): Promise<void> => {
+  const runBulkDelete = useCallback(async (scope: DeleteArchivedScope): Promise<void> => {
     setBulkProgress({ done: 0, failed: 0 })
     let done = 0
     let failed = 0
@@ -211,12 +212,77 @@ export function ArchivedSessionsSection({
     }
     setBulkProgress(undefined)
     setBulkScope(undefined)
-    report(
-      failed === 0
-        ? t(done === 1 ? 'notice.deletedMany.one' : 'notice.deletedMany', { n: done })
-        : t('deleteAll.partial', { done, failed }),
-      failed === 0,
+    const deletedMessage = done === 1
+      ? t('notice.deletedMany.one', { n: done })
+      : t('notice.deletedMany', { n: done })
+    report(failed === 0 ? deletedMessage : t('deleteAll.partial', { done, failed }), failed === 0)
+  }, [deleteSession, report, t])
+
+  const handleSearchChange = useCallback((event: ChangeEvent<HTMLInputElement>): void => {
+    setQuery(event.currentTarget.value)
+  }, [])
+  const handleOpenBulkDelete = useCallback((): void => {
+    setBulkScope({ sessionIds: visible.map(row => row.sessionId), count: visible.length, label: scopeLabel })
+  }, [scopeLabel, visible])
+  const handleRestoreRow = useCallback((row: ArchivedSessionRow): void => {
+    void runRestore(row)
+  }, [runRestore])
+  const handleDeleteRow = useCallback((row: ArchivedSessionRow): void => {
+    setDeleteAcknowledged(false)
+    setDeleteTarget(row)
+  }, [])
+  const handleCancelDelete = useCallback((): void => {
+    setDeleteTarget(undefined)
+    setDeleteAcknowledged(false)
+  }, [])
+  const handleConfirmDelete = useCallback((): void => {
+    const target = deleteTarget
+    /* v8 ignore next -- the dialog only reaches its confirm while a row is selected. */
+    if (target === undefined) return
+    void runDelete(target)
+  }, [deleteTarget, runDelete])
+  const handleCancelBulk = useCallback((): void => {
+    setBulkScope(undefined)
+  }, [])
+  const handleConfirmBulk = useCallback((scope: DeleteArchivedScope): void => {
+    void runBulkDelete(scope)
+  }, [runBulkDelete])
+  const handleDoneNotice = useCallback((): void => {
+    setNotice(undefined)
+  }, [])
+
+  let listContent = (
+    <div className={css.groups}>
+      {groups.map(group => (
+        <ArchivedWorkspaceGroup
+          key={group.key}
+          group={group}
+          t={t}
+          now={now}
+          collapsed={collapsed.has(group.key)}
+          busy={busy}
+          onToggle={toggleGroup}
+          onRestore={handleRestoreRow}
+          onDelete={handleDeleteRow}
+        />
+      ))}
+    </div>
+  )
+  if (status === 'failed') {
+    listContent = (
+      <div className={css.failure} role="alert">
+        <IconWarningOutlineRegular className={css.failureIcon} size={16} />
+        <div className={css.failureText}>
+          <p className={css.failureTitle}>{t('error.title')}</p>
+          <p className={css.failureDetail}>{t('error.detail')}</p>
+          {workspaceError !== null && <p className={css.failureDetail}>{workspaceError.message}</p>}
+        </div>
+      </div>
     )
+  } else if (status === 'pending') {
+    listContent = <p className={css.status}>{t('empty.pending')}</p>
+  } else if (groups.length === 0) {
+    listContent = <p className={css.status}>{filtering ? t('empty.filtered') : t('empty.none')}</p>
   }
 
   return (
@@ -232,7 +298,7 @@ export function ArchivedSessionsSection({
           value={query}
           aria-label={t('search.label')}
           placeholder={t('search.placeholder')}
-          onChange={(event) => { setQuery(event.currentTarget.value) }}
+          onChange={handleSearchChange}
         />
         <WorkspaceFilterMenu
           options={options}
@@ -253,9 +319,7 @@ export function ArchivedSessionsSection({
               icon={<IconTrashOutlineRegular size={14} />}
               className={css.bulkDelete}
               disabled={bulkProgress !== undefined}
-              onClick={() => {
-                setBulkScope({ sessionIds: visible.map(row => row.sessionId), count: visible.length, label: scopeLabel })
-              }}
+              onClick={handleOpenBulkDelete}
             >
               {t(visible.length === 1 ? 'deleteAll.action.one' : 'deleteAll.action', { n: visible.length })}
             </Button>
@@ -263,39 +327,7 @@ export function ArchivedSessionsSection({
         </div>
       )}
 
-      {status === 'failed' ? (
-        <div className={css.failure} role="alert">
-          <IconWarningOutlineRegular className={css.failureIcon} size={16} />
-          <div className={css.failureText}>
-            <p className={css.failureTitle}>{t('error.title')}</p>
-            <p className={css.failureDetail}>{t('error.detail')}</p>
-            {workspaceError !== null && <p className={css.failureDetail}>{workspaceError.message}</p>}
-          </div>
-        </div>
-      ) : status === 'pending' ? (
-        <p className={css.status}>{t('empty.pending')}</p>
-      ) : groups.length === 0 ? (
-        <p className={css.status}>{filtering ? t('empty.filtered') : t('empty.none')}</p>
-      ) : (
-        <div className={css.groups}>
-          {groups.map(group => (
-            <ArchivedWorkspaceGroup
-              key={group.key}
-              group={group}
-              t={t}
-              now={now}
-              collapsed={collapsed.has(group.key)}
-              busy={busy}
-              onToggle={toggleGroup}
-              onRestore={(row) => { void runRestore(row) }}
-              onDelete={(row) => {
-                setDeleteAcknowledged(false)
-                setDeleteTarget(row)
-              }}
-            />
-          ))}
-        </div>
-      )}
+      {listContent}
 
       <RiskConfirmation
         open={deleteTarget !== undefined}
@@ -308,16 +340,8 @@ export function ArchivedSessionsSection({
         acknowledged={deleteAcknowledged}
         disabled={deleteRunning}
         onAcknowledgedChange={setDeleteAcknowledged}
-        onCancel={() => {
-          setDeleteTarget(undefined)
-          setDeleteAcknowledged(false)
-        }}
-        onConfirm={() => {
-          const target = deleteTarget
-          /* v8 ignore next -- the dialog only reaches its confirm while a row is selected. */
-          if (target === undefined) return
-          void runDelete(target)
-        }}
+        onCancel={handleCancelDelete}
+        onConfirm={handleConfirmDelete}
       />
 
       {bulkScope !== undefined && (
@@ -326,8 +350,8 @@ export function ArchivedSessionsSection({
           t={t}
           pending={bulkProgress !== undefined}
           progress={bulkProgress}
-          onCancel={() => { setBulkScope(undefined) }}
-          onConfirm={(scope) => { void runBulkDelete(scope) }}
+          onCancel={handleCancelBulk}
+          onConfirm={handleConfirmBulk}
         />
       )}
 
@@ -338,7 +362,7 @@ export function ArchivedSessionsSection({
           {...(notice.success
             ? { tone: 'success' as const }
             : { icon: <IconWarningOutlineRegular /> })}
-          onDone={() => { setNotice(undefined) }}
+          onDone={handleDoneNotice}
         />
       )}
     </div>
@@ -361,44 +385,49 @@ interface WorkspaceFilterMenuProps {
  */
 function WorkspaceFilterMenu({ options, selected, onPick, t }: WorkspaceFilterMenuProps) {
   const [open, setOpen] = useState(false)
+  const handleClose = useCallback((): void => { setOpen(false) }, [])
+  const handleToggle = useCallback((): void => { setOpen(current => !current) }, [])
+  const handleSelect = useCallback((id: string): void => {
+    /* v8 ignore next -- a menu row is either the unfiltered choice or an id this control just listed. */
+    onPick(id === ALL_WORKSPACES ? ALL_WORKSPACES : id as WorkspaceId)
+    setOpen(false)
+  }, [onPick])
+  const items = useMemo(() => [
+    { type: 'label' as const, id: 'workspace-filter', text: t('workspace.filter') },
+    { id: ALL_WORKSPACES, label: t('workspace.all'), icon: <IconFolderCloseRegular /> },
+    ...options.map(option => ({
+      id: option.workspaceId,
+      label: `${option.title} (${String(option.count)})`,
+      icon: <IconFolderCloseRegular />,
+    })),
+  ], [options, t])
+  const anchor = useMemo(() => (
+    <button
+      type="button"
+      className={css.select}
+      aria-label={t('workspace.filter')}
+      aria-haspopup="menu"
+      aria-expanded={open}
+      onClick={handleToggle}
+    >
+      <IconFolderCloseRegular size={15} />
+      <span className={css.selectText}>{selected === undefined ? t('workspace.all') : options.find(option => option.workspaceId === selected)?.title}</span>
+      <IconChevronDownOutlineRegular size={14} />
+    </button>
+  ), [handleToggle, open, options, selected, t])
   return (
     <Menu
       open={open}
-      onClose={() => { setOpen(false) }}
-      items={[
-        { type: 'label' as const, id: 'workspace-filter', text: t('workspace.filter') },
-        { id: ALL_WORKSPACES, label: t('workspace.all'), icon: <IconFolderCloseRegular /> },
-        ...options.map(option => ({
-          id: option.workspaceId,
-          label: `${option.title} (${String(option.count)})`,
-          icon: <IconFolderCloseRegular />,
-        })),
-      ]}
+      onClose={handleClose}
+      items={items}
       selectedId={selected}
-      onSelect={(id) => {
-        /* v8 ignore next -- a menu row is either the unfiltered choice or an id this control just listed. */
-        onPick(id === ALL_WORKSPACES ? ALL_WORKSPACES : id as WorkspaceId)
-        setOpen(false)
-      }}
+      onSelect={handleSelect}
       align="start"
       dense
       // Portal: the settings panel scrolls, so an in-place list would be clipped
       // to the section's box.
       portal
-      anchor={(
-        <button
-          type="button"
-          className={css.select}
-          aria-label={t('workspace.filter')}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          onClick={() => { setOpen(current => !current) }}
-        >
-          <IconFolderCloseRegular size={15} />
-          <span className={css.selectText}>{selected === undefined ? t('workspace.all') : options.find(option => option.workspaceId === selected)?.title}</span>
-          <IconChevronDownOutlineRegular size={14} />
-        </button>
-      )}
+      anchor={anchor}
     />
   )
 }
@@ -419,41 +448,49 @@ interface SortMenuProps {
  */
 function SortMenu({ sort, onPick, t }: SortMenuProps) {
   const [open, setOpen] = useState(false)
+  const handleClose = useCallback((): void => { setOpen(false) }, [])
+  const handleToggle = useCallback((): void => { setOpen(current => !current) }, [])
+  const handleSelect = useCallback((id: string): void => {
+    let nextSort: ArchivedSort = 'updated'
+    if (id === 'created') nextSort = 'created'
+    else if (id === 'title') nextSort = 'title'
+    onPick(nextSort)
+    setOpen(false)
+  }, [onPick])
+  const items = useMemo(() => [
+    { type: 'label' as const, id: 'archived-sort', text: t('sort.label') },
+    { id: 'updated', label: t('sort.updated'), icon: <IconClockOutlineRegular /> },
+    { id: 'created', label: t('sort.created'), icon: <IconPlusOutlineRegular /> },
+    { id: 'title', label: t('sort.title'), icon: <IconChevronsUpDownOutlineRegular /> },
+  ], [t])
+  const anchor = useMemo(() => (
+    <button
+      type="button"
+      className={css.select}
+      aria-label={t('sort.label')}
+      aria-haspopup="menu"
+      aria-expanded={open}
+      onClick={handleToggle}
+    >
+      <IconChevronsUpDownOutlineRegular size={15} />
+      {/* The control names what it sorts by, then which order is active:
+          an icon alone leaves the trigger reading as an unlabelled menu. */}
+      <span className={css.selectLabel}>{t('sort.label')}</span>
+      <span className={css.selectText}>{t(sortKey(sort))}</span>
+      <IconChevronDownOutlineRegular size={14} />
+    </button>
+  ), [handleToggle, open, sort, t])
   return (
     <Menu
       open={open}
-      onClose={() => { setOpen(false) }}
-      items={[
-        { type: 'label' as const, id: 'archived-sort', text: t('sort.label') },
-        { id: 'updated', label: t('sort.updated'), icon: <IconClockOutlineRegular /> },
-        { id: 'created', label: t('sort.created'), icon: <IconPlusOutlineRegular /> },
-        { id: 'title', label: t('sort.title'), icon: <IconChevronsUpDownOutlineRegular /> },
-      ]}
+      onClose={handleClose}
+      items={items}
       selectedId={sort}
-      onSelect={(id) => {
-        onPick(id === 'created' ? 'created' : id === 'title' ? 'title' : 'updated')
-        setOpen(false)
-      }}
+      onSelect={handleSelect}
       align="end"
       dense
       portal
-      anchor={(
-        <button
-          type="button"
-          className={css.select}
-          aria-label={t('sort.label')}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          onClick={() => { setOpen(current => !current) }}
-        >
-          <IconChevronsUpDownOutlineRegular size={15} />
-          {/* The control names what it sorts by, then which order is active:
-              an icon alone leaves the trigger reading as an unlabelled menu. */}
-          <span className={css.selectLabel}>{t('sort.label')}</span>
-          <span className={css.selectText}>{t(sortKey(sort))}</span>
-          <IconChevronDownOutlineRegular size={14} />
-        </button>
-      )}
+      anchor={anchor}
     />
   )
 }

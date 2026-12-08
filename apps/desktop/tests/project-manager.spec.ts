@@ -5,11 +5,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveDesktopPaths } from '../src/paths.ts'
 import {
   cleanUninstalledOnDemandBundles,
+  createPluginProfile,
   DesktopProjectManager,
   ensureCompatibilityExemptions,
   migrateRecoveredPatch,
 } from '../src/project-manager.ts'
-import { readProfilePlugins } from '@deepseek-ai/dsh-app-boot'
+import { readProfileManifest, writeProfileManifest, readProfilePlugins } from '@deepseek-ai/dsh-app-boot'
 import { runtimeFixture } from './runtime-fixture.ts'
 
 const roots: string[] = []
@@ -397,7 +398,7 @@ describe('desktop profile migrations and compatibility', () => {
         profile: {
           bundles: [
             '@deepseek-ai/dsh-base',
-            '@deepseek-ai/dsh-cua-bundle',
+            '@deepseek-ai/dsh-subagent-codex',
             '@deepseek-ai/dsh-subagent-claude-code',
           ],
         },
@@ -412,8 +413,8 @@ describe('desktop profile migrations and compatibility', () => {
     const updated = JSON.parse(readFileSync(pkgJson, 'utf8')) as {
       dsh: { profile: { bundles: string[] } }
     }
-    // cua-bundle is not installed, so it should be removed
-    expect(updated.dsh.profile.bundles).not.toContain('@deepseek-ai/dsh-cua-bundle')
+    // subagent-codex is not installed, so it should be removed
+    expect(updated.dsh.profile.bundles).not.toContain('@deepseek-ai/dsh-subagent-codex')
     // subagent-claude-code is installed, so it should be retained
     expect(updated.dsh.profile.bundles).toContain('@deepseek-ai/dsh-subagent-claude-code')
     expect(updated.dsh.profile.bundles).toContain('@deepseek-ai/dsh-base')
@@ -496,4 +497,16 @@ describe('desktop profile migrations and compatibility', () => {
     expect(restored).toContain('searchProvider: tavily')
     expect(restored.match(/- id: llm-pi-ai/g)?.length).toBe(1)
   })
+})
+
+it('adds the Desktop bundle to an existing profile before third-party overrides only once', () => {
+  const root = temporaryRoot()
+  createPluginProfile(root)
+  const manifest = readProfileManifest('test', root)
+  writeProfileManifest(root, { ...manifest, dsh: { profile: { bundles: ['@deepseek-ai/dsh-web-app', 'third-party'] } } })
+  createPluginProfile(root)
+  createPluginProfile(root)
+  expect(readProfileManifest('test', root).dsh?.profile?.bundles).toEqual([
+    '@deepseek-ai/dsh-web-app', '@deepseek-ai/dsh-desktop-host', 'third-party',
+  ])
 })

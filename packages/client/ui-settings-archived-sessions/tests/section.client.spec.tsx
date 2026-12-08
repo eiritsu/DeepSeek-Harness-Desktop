@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** The Archived settings page: what it groups, filters, orders, and confirms. */
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Mock } from 'vitest'
 import type { SessionSummary, SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -135,6 +135,11 @@ function sectionProps(fixture: Fixture = {}, commands: PageCommands = {}): {
       useSessionAccess: unusedHook,
       useWorkspaceAccess: unusedHook,
       useContextMenu: unusedHook,
+      useDocumentPortal: unusedHook,
+      useDocumentViewport: unusedHook,
+      useTheme: unusedHook,
+      useMediaQuery: unusedHook,
+      useMobile: unusedHook,
       useWorkspaces: workspaceHook({
         items: fixture.items ?? [],
         archivedSessionIds: (fixture.archived ?? []).map(sid),
@@ -714,10 +719,15 @@ describe('ArchivedSessionsSection', () => {
     vi.useFakeTimers()
     try {
       renderPage(ARCHIVED)
-      fireEvent.click(screen.getAllByRole('button', { name: en['row.restore'] })[0]!)
-      await vi.waitFor(() => { expect(screen.getByRole('alert')).toBeTruthy() })
+      await act(async () => {
+        fireEvent.click(screen.getAllByRole('button', { name: en['row.restore'] })[0]!)
+        await Promise.resolve()
+      })
+      expect(screen.getByRole('alert')).toBeTruthy()
 
-      await vi.advanceTimersByTimeAsync(60_000)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000)
+      })
       expect(screen.queryByRole('alert')).toBeNull()
     } finally {
       vi.useRealTimers()

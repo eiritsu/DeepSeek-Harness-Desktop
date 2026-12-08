@@ -2,11 +2,9 @@
 
 import { z } from 'zod'
 import { SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
-import { MessageId } from '@deepseek-ai/dsh-llm/brand'
 import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
-import type { ContentBlock, UserMessage } from '@deepseek-ai/dsh-llm'
-import { ToolCallId } from '@deepseek-ai/dsh-llm/brand'
+import { MessageId, ToolCallId, type ContentBlock, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { ImageAttachmentRef, FileAttachmentRef } from '@deepseek-ai/dsh-attachment/types'
 import type { ResendJournalDraft, ResendJournalState, ResendPromptRecord, ResendTurnState } from './types.ts'
 
@@ -86,6 +84,7 @@ const turnStateSchema = z.object({
   }).strict().nullable(),
   toolCalls: z.array(z.string()).readonly(),
   prompts: z.array(promptRecordSchema).readonly().default([]),
+  systemSeqs: z.array(z.number().int().nonnegative().transform(SessionSeq)).readonly().default([]),
 }).strict()
 
 const journalDraftSchema = z.object({
@@ -110,6 +109,7 @@ const EMPTY_TURN_STATE: ResendTurnState = {
   prompt: null,
   toolCalls: [],
   prompts: [],
+  systemSeqs: [],
 }
 
 const EMPTY_JOURNAL_STATE: ResendJournalState = { drafts: [] }
@@ -117,7 +117,7 @@ const EMPTY_JOURNAL_STATE: ResendJournalState = { drafts: [] }
 /** Host projection of latest-turn prompt, ending, and tool-call facts. */
 export const resendTurnProjectionDefinition = {
   key: 'resendTurn',
-  stateVersion: 2,
+  stateVersion: 3,
   stateSchema: turnStateSchema,
   init: () => EMPTY_TURN_STATE,
   apply: (state, event) => {
@@ -145,6 +145,11 @@ export const resendTurnProjectionDefinition = {
           prompts: updatedPrompts,
         }
       }
+      case 'system/message':
+        return {
+          ...state,
+          systemSeqs: [...state.systemSeqs, event.seq],
+        }
       case 'user/message': {
         const sourceKind = (event.data.source as { kind?: unknown } | undefined)?.kind
         if (sourceKind === 'compact-checkpoint') return state

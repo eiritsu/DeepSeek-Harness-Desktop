@@ -1,7 +1,7 @@
 /** User-message action that opens the edit-and-resend card for a user turn. */
 import { memo } from 'react'
-import { IconEditOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
+import { IconEditOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { createTurnResendStore, TurnResendEdit, TurnResendOutcome } from './store.ts'
 import css from './TurnResendAction.module.css'
 
@@ -36,7 +36,7 @@ export type TurnResendActionProps =
 export const TurnResendAction = memo(function TurnResendAction({
   seq, turn, beginEdit, actions, t,
 }: TurnResendActionProps) {
-  if (turn === undefined) return null
+  if (seq === undefined || turn === undefined) return null
   return (
     <Tooltip label={t('action.tip')} side="bottom">
       <button

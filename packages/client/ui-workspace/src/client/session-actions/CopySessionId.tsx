@@ -1,6 +1,6 @@
 /** The Session row menu entry for copying the Session's opaque id. */
-import { IconCopyOutlineRegular, MenuItemButton, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { useCallback } from 'react'
+import { IconCopyOutlineRegular, MenuItemButton, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionMenuItemProps } from '../contract/slots.ts'
 
 /** Copy result notification owned by the Workspace browser's overlay. */
@@ -17,16 +17,14 @@ export interface CopySessionIdInjected {
  */
 export function CopySessionIdMenuItem({ sessionId, useMenuOpenState, reportCopyResult, t }: SessionMenuItemProps<CopySessionIdInjected>) {
   const [, setMenuOpen] = useMenuOpenState()
-  const copy = (id: SessionId): void => {
-    void writeClipboard(String(id)).then(reportCopyResult, () => { reportCopyResult(false) })
-  }
+  const handleSelect = useCallback((): void => {
+    setMenuOpen(false)
+    void writeClipboard(String(sessionId)).then(reportCopyResult, () => { reportCopyResult(false) })
+  }, [reportCopyResult, sessionId, setMenuOpen])
   return (
     <MenuItemButton
       icon={<IconCopyOutlineRegular />}
-      onSelect={() => {
-        setMenuOpen(false)
-        copy(sessionId)
-      }}
+      onSelect={handleSelect}
     >
       {t('menu.sessionId')}
     </MenuItemButton>

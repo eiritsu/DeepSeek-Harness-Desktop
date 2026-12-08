@@ -14,6 +14,7 @@ import type {
   Models,
   ModelThinkingLevel,
   MutableModels,
+  ProviderResponse,
   SimpleStreamOptions,
   ThinkingLevelMap,
   ThinkingLevel,
@@ -23,7 +24,6 @@ import {
   contentHasImage,
   LlmAdapter,
   LlmError,
-  ReasoningEffortId,
 } from '@deepseek-ai/dsh-llm'
 import type {
   GenerateOptions,
@@ -38,6 +38,7 @@ import type {
   ToolSchema,
 } from '@deepseek-ai/dsh-llm'
 import type { AttachmentStore, ImageAttachmentRef, ImageRequestTarget } from '@deepseek-ai/dsh-attachment'
+import { brandString } from '@deepseek-ai/dsh-brand'
 // Type-only: the Context merge behind `ctx.get('modelCatalog')`, plus the fact
 // vocabulary this adapter reads one generation of.
 import type {} from '@deepseek-ai/dsh-model-catalog'
@@ -47,8 +48,11 @@ import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
 import type { DeclaredModelFacts, PiAiModality } from './catalog.ts'
 import { THINKING_LEVELS } from './catalog.ts'
+import { resolveImageRequestBudget } from './image-policy.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
+import { bindThinkingToPrefix } from './prefix-binding.ts'
+import type { PrefixDigests } from './prefix-binding.ts'
 import type { PiAiRequestHeaderContext } from './types.ts'
 
 /** Narrow the SDK model union to the protocol whose compat owns these fields. */
@@ -136,6 +140,7 @@ export interface PiAiAdapterOptions {
    */
   onReplayDegrade?: (detail: { provider: string; model: string; reason: string }) => void
   /**
+  /**
    * The shared catalog generation in force, or undefined when no catalog is
    * mounted. Called once per operation and compared by identity: a refresh
    * returns a new view, which rebuilds the collection so that one operation
@@ -143,6 +148,13 @@ export interface PiAiAdapterOptions {
    * keeps exactly the facts pi-ai's installed catalog carries.
    */
   modelFacts?: () => ModelFactsView | undefined
+  /**
+   * Observe one request that sent replayed assistant messages without their
+   * signed Anthropic thinking because the request prefix changed or was never
+   * recorded. Stale messages stay omitted, so later requests of the
+   * conversation report them again.
+   */
+  onThinkingOmitted?: (detail: { provider: string; model: string; count: number }) => void
 }
 
 /** The two auth injectables a pi-ai collection is built with. */
@@ -291,7 +303,10 @@ function modelWithFacts(
   }
   if (facts?.reasoningControl?.type === 'toggle') {
     const thinkingLevelMap: ThinkingLevelMap = Object.fromEntries(
-      THINKING_LEVELS.map(level => [level, level === 'off' ? 'none' : level === 'high' ? 'high' : null]),
+      THINKING_LEVELS.map((level) => {
+        if (level === 'off') return [level, 'none']
+        return [level, level === 'high' ? 'high' : null]
+      }),
     )
     const compat = model.api === 'anthropic-messages'
       ? { ...model.compat, forceAdaptiveThinking: true }
@@ -323,13 +338,16 @@ function modelWithFacts(
     THINKING_LEVELS.map(level => [level, wireValues.get(level) ?? null]),
   )
   const profileDenied = declared?.reasoning === false
-  const compat = model.api === 'anthropic-messages' && facts.reasoningControl?.type === 'effort'
-    ? { ...model.compat, forceAdaptiveThinking: true }
-    : isOpenAICompletionsModel(model)
-      && facts.reasoningControl?.type === 'effort'
-      && model.compat?.supportsReasoningEffort !== false
-      ? { ...model.compat, supportsReasoningEffort: true }
-      : model.compat
+  let compat = model.compat
+  if (model.api === 'anthropic-messages' && facts.reasoningControl?.type === 'effort') {
+    compat = { ...model.compat, forceAdaptiveThinking: true }
+  } else if (
+    isOpenAICompletionsModel(model)
+    && facts.reasoningControl?.type === 'effort'
+    && model.compat?.supportsReasoningEffort !== false
+  ) {
+    compat = { ...model.compat, supportsReasoningEffort: true }
+  }
   return {
     ...model,
     input: [...input],
@@ -398,6 +416,7 @@ function encodableLevels(
  * @param model - the resolved model descriptor.
  * @param levels - the levels this route can encode.
  * @param effort - the profile's configured level, if any.
+ * @param control - optional reasoning control metadata from the shared catalog.
  * @returns the level when this model encodes it, otherwise undefined.
  */
 function describableReasoningLevel(
@@ -411,10 +430,24 @@ function describableReasoningLevel(
 }
 
 /**
+ * The level a request that names no effort runs at, when the profile
+ * configures none. pi-ai has no level for "the provider's own default": it
+ * treats a request without an effort as `off`, and each protocol decides what
+ * that sends, as the profile's `reasoningEfforts` field documents. A model
+ * without `off` has no such level to report and so has no default.
+ * @param levels - the levels this route can encode.
+ * @returns `off` when this route encodes it, otherwise undefined.
+ */
+function impliedReasoningLevel(levels: readonly ModelThinkingLevel[]): ModelThinkingLevel | undefined {
+  return levels.find(level => level === 'off')
+}
+
+/**
  * Validate an explicit Harness/profile effort without invoking pi-ai's clamp.
  * @param model - the resolved model descriptor, for the refusal message.
  * @param levels - the levels this route can encode.
  * @param effort - the requested level, if any.
+ * @param control - optional reasoning control metadata from the shared catalog.
  * @returns the level to send, or undefined when the caller named none.
  * @throws when the caller named a level this route cannot encode.
  */
@@ -449,7 +482,7 @@ function resolveReasoningLevel(
  * @param facts - the shared facts for this route and model, when a catalog is mounted.
  * @param declared - the facts this profile declared for the model, when any.
  * @param levels - the levels this route can encode.
- * @param defaultLevel - the profile's configured effort, already validated.
+ * @param defaultLevel - the profile's configured effort, or the level a request that names none runs at.
  * @returns the `reasoning` field, or an empty object when none can be offered.
  */
 function reasoningInfo(
@@ -469,26 +502,23 @@ function reasoningInfo(
   // rejects an empty effort list, and no offered level would be encodable, so
   // the model reports no reasoning control at all.
   if (levels.length === 0) return {}
+  const isToggle = facts?.reasoningControl?.type === 'toggle' && !hasBudgetControl(facts.reasoningControl)
+  const offeredLevels = isToggle
+    ? levels.map(level => level === 'high' ? 'on' : level)
+    : levels
+  const defaultId = isToggle && defaultLevel === 'high' ? 'on' : defaultLevel
   return {
     reasoning: {
       ...!hasBudgetControl(facts?.reasoningControl)
         && (facts?.reasoningControl?.type === 'toggle' || facts?.reasoningControl?.type === 'effort')
         ? { control: facts.reasoningControl.type }
         : {},
-      efforts: (facts?.reasoningControl?.type === 'toggle' && !hasBudgetControl(facts.reasoningControl)
-        ? levels.map(level => level === 'high' ? 'on' : level)
-        : levels).map(level => ({
-        id: ReasoningEffortId(level),
+      efforts: offeredLevels.map(level => ({
+        id: brandString<ReasoningEffortIdType>(level),
         name: level === 'on' ? 'Enabled' : `${level.charAt(0).toUpperCase()}${level.slice(1)}`,
       })),
-      ...defaultLevel === undefined ? {} : {
-        defaultEffort: ReasoningEffortId(
-          facts?.reasoningControl?.type === 'toggle'
-            && !hasBudgetControl(facts.reasoningControl)
-            && defaultLevel === 'high'
-            ? 'on'
-            : defaultLevel,
-        ),
+      ...defaultId === undefined ? {} : {
+        defaultEffort: brandString<ReasoningEffortIdType>(defaultId),
       },
     },
   }
@@ -551,9 +581,9 @@ export class PiAiAdapter extends LlmAdapter {
 
   override imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef): ImageRequestTarget {
     const snapshot = this.current()
-    this.modelOf(snapshot, provider, model)
+    const selected = this.modelOf(snapshot, provider, model)
     const profile = this.profileOf(snapshot, provider)
-    return requestImageTarget(image, { maxPixels: profile.requestImagePixelBudget, maxBytes: profile.requestImageMaxBytes })
+    return requestImageTarget(image, resolveImageRequestBudget(selected, profile))
   }
 
   /**
@@ -680,7 +710,11 @@ export class PiAiAdapter extends LlmAdapter {
     const facts = this.factsOf(snapshot, provider, model)
     const declared = profile.declaredFacts.get(model)
     const levels = encodableLevels(resolvedModel, facts, declared)
-    const defaultLevel = describableReasoningLevel(levels, profile.reasoning, facts?.reasoningControl)
+    // A configured level this model cannot take describes as no default, so
+    // the request path still refuses it instead of running at `off`.
+    const defaultLevel = profile.reasoning === undefined
+      ? impliedReasoningLevel(levels)
+      : describableReasoningLevel(levels, profile.reasoning, facts?.reasoningControl)
     // Only a cap the deployment configured is a request default; the
     // catalog's `maxTokens` sizes the model and stops there.
     const configuredMaxTokens = profile.configuredMaxTokens.get(model)
@@ -774,28 +808,36 @@ export class PiAiAdapter extends LlmAdapter {
       const onReplayDegrade = (reason: string): void => {
         this.config.onReplayDegrade?.({ provider: options.provider, model: options.model, reason })
       }
-      const context = attachments === undefined
-        ? toPiContext(request, undefined, onReplayDegrade, updates.systemPromptUpdate === 'in-history')
+      const prefixDigests: PrefixDigests = new Map()
+      const converted = attachments === undefined
+        ? toPiContext(request, undefined, onReplayDegrade, updates.systemPromptUpdate === 'in-history', prefixDigests)
         : await toPiContext({ ...request, signal: watchdog.signal }, {
           attachments,
           resolveImageAccess: ref => this.config.resolveImageAccess?.(attachments, ref),
           maxRequestImageBytes: profile.maxRequestImageBytes,
           maxRequestImages: profile.maxRequestImages,
           imageOffloadCountQuantum: profile.imageOffloadCountQuantum,
-          requestImagePolicy: {
-            maxPixels: profile.requestImagePixelBudget,
-            maxBytes: profile.requestImageMaxBytes,
-          },
-        }, onReplayDegrade, updates.systemPromptUpdate === 'in-history')
+          requestImagePolicy: resolveImageRequestBudget(model, profile),
+        }, onReplayDegrade, updates.systemPromptUpdate === 'in-history', prefixDigests)
+      const manualThinking = model.reasoning && reasoning !== undefined && reasoning !== 'off'
+        && (model as Model<'anthropic-messages'>).compat?.forceAdaptiveThinking !== true
+      const { context, digest } = bindThinkingToPrefix(converted, model.api, prefixDigests, manualThinking, (count) => {
+        this.config.onThinkingOmitted?.({ provider: options.provider, model: options.model, count })
+      })
+      // The last response decides: pi-ai reports each one, and a call it
+      // resends ends on the response to the request it sent last.
+      let lastResponse: ProviderResponse | undefined
       const events = snapshot.models.streamSimple(model, context, {
         ...profileOptions(profile, reasoning, apiKey, model, facts?.reasoningControl),
+        onResponse: (response) => { lastResponse = response },
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
         ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
         signal: watchdog.signal,
         headers: requestHeaders(profile.headers, options, model.baseUrl, this.config.prepareHeaders),
       })
-      const iterator = toStreamChunks(events, model.contextWindow, options.signal, model.id)[Symbol.asyncIterator]()
+      const chunks = toStreamChunks(events, model.contextWindow, options.signal, model.id, digest, () => lastResponse)
+      const iterator = chunks[Symbol.asyncIterator]()
       let exhausted = false
       try {
         while (true) {

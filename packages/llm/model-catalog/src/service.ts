@@ -125,8 +125,10 @@ function documentOf(cache: Cache): unknown {
     // An empty level list reloads as an empty declaration, which is the same
     // refusal the live document produced: a channel that declared no level
     // stays a channel that accepts none.
-    const control = channel.reasoningControl
-      ?? (channel.efforts === undefined ? undefined : channel.efforts.length === 0 ? 'none' : 'effort')
+    let control = channel.reasoningControl
+    if (control === undefined && channel.efforts !== undefined) {
+      control = channel.efforts.length === 0 ? 'none' : 'effort'
+    }
     const reasoningOptions = [
       ...(control === 'toggle' || channel.toggle === true ? [{ type: 'toggle' }] : []),
       ...(channel.budget === true ? [{ type: 'budget' }] : []),
@@ -134,12 +136,13 @@ function documentOf(cache: Cache): unknown {
         ? [{ type: 'effort', values: [...channel.efforts] }]
         : []),
     ]
-    models[channel.model] = {
+    const entry: Record<string, unknown> = {
       ...(channel.canonicalId === undefined ? {} : { canonical_model_id: channel.canonicalId }),
-      ...(control === undefined
-        ? {}
-        : { reasoning_options: control === 'none' ? [] : reasoningOptions }),
     }
+    if (control !== undefined) {
+      entry.reasoning_options = control === 'none' ? [] : reasoningOptions
+    }
+    models[channel.model] = entry
     modelsByNamespace.set(channel.namespace, models)
   }
   return {
@@ -159,19 +162,21 @@ function cacheOf(catalog: ReturnType<typeof parseCatalogDocument>, catalogURL: s
   return {
     catalogURL,
     checkedAt,
-    models: catalog.canonical.map(model => ({
-      id: model.id,
-      ...model.input === undefined ? {} : { modalities: { input: [...model.input] } },
-      ...model.contextWindow === undefined && model.maxOutputTokens === undefined
-        ? {}
-        : {
-          limit: {
-            ...model.contextWindow === undefined ? {} : { context: model.contextWindow },
-            ...model.maxOutputTokens === undefined ? {} : { output: model.maxOutputTokens },
-          },
-        },
-      ...model.reasoning === undefined ? {} : { reasoning: model.reasoning },
-    })),
+    models: catalog.canonical.map((model) => {
+      let limit: { context?: number; output?: number } | undefined
+      if (model.contextWindow !== undefined || model.maxOutputTokens !== undefined) {
+        limit = {
+          ...model.contextWindow === undefined ? {} : { context: model.contextWindow },
+          ...model.maxOutputTokens === undefined ? {} : { output: model.maxOutputTokens },
+        }
+      }
+      return {
+        id: model.id,
+        ...model.input === undefined ? {} : { modalities: { input: [...model.input] } },
+        ...limit === undefined ? {} : { limit },
+        ...model.reasoning === undefined ? {} : { reasoning: model.reasoning },
+      }
+    }),
     // Canonical links persist even when a provider entry declares no efforts.
     channels: catalog.channels.map(channel => ({
       namespace: channel.namespace,

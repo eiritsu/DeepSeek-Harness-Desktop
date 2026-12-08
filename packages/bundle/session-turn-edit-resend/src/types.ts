@@ -13,7 +13,7 @@
  */
 
 import type { Branded } from '@deepseek-ai/dsh-brand'
-import type { MessageId } from '@deepseek-ai/dsh-llm/brand'
+import type { MessageId } from '@deepseek-ai/dsh-llm/types'
 import type { SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type { UserMessage } from '@deepseek-ai/dsh-llm/message'
 
@@ -143,6 +143,8 @@ export interface ResendTurnState {
   readonly toolCalls: readonly string[]
   /** All user prompts observed across turns. */
   readonly prompts: readonly ResendPromptRecord[]
+  /** Surface sequences of committed `system/message` events. */
+  readonly systemSeqs: readonly SessionSeq[]
 }
 
 /** One persisted fold row for an edit-and-resend operation. */

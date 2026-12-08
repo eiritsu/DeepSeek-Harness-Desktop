@@ -81,19 +81,22 @@ export class CatalogView implements ModelFactsView {
     const owner = model.id.slice(0, model.id.indexOf('/'))
     const channel = this.channelEfforts(request, model.id, owner)
     const efforts = channel?.efforts
-    const reasoningControl: ReasoningControl | undefined = channel?.reasoningControl === undefined
-      ? efforts === undefined ? undefined : efforts.length === 0
-        ? { type: 'none' }
-        : { type: 'effort', efforts }
-      : channel.reasoningControl === 'toggle'
-        ? { type: 'toggle', ...(channel.budget === true ? { budget: true } : {}) }
-        : channel.reasoningControl === 'none'
-          ? { type: 'none' }
-          : {
-            type: 'effort', efforts: efforts ?? [],
-            ...(channel.toggle === true ? { toggle: true } : {}),
-            ...(channel.budget === true ? { budget: true } : {}),
-          }
+    let reasoningControl: ReasoningControl | undefined
+    if (channel?.reasoningControl === undefined) {
+      if (efforts !== undefined) {
+        reasoningControl = efforts.length === 0 ? { type: 'none' } : { type: 'effort', efforts }
+      }
+    } else if (channel.reasoningControl === 'toggle') {
+      reasoningControl = { type: 'toggle', ...(channel.budget === true ? { budget: true } : {}) }
+    } else if (channel.reasoningControl === 'none') {
+      reasoningControl = { type: 'none' }
+    } else {
+      reasoningControl = {
+        type: 'effort', efforts: efforts ?? [],
+        ...(channel.toggle === true ? { toggle: true } : {}),
+        ...(channel.budget === true ? { budget: true } : {}),
+      }
+    }
     return {
       canonicalId: model.id,
       ...model.input === undefined ? {} : { inputModalities: model.input },

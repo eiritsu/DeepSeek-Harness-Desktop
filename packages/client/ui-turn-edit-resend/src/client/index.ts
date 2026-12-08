@@ -23,7 +23,7 @@ import { createTurnResendStore, type TurnResendEdit, type TurnResendOutcome } fr
 export type { TurnResendKey } from './locales.ts'
 export type { TurnResendEdit, TurnResendNotice, TurnResendOutcome } from './store.ts'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** The edit-and-resend entry, editor, and notice copy. */
     turnResend: TurnResendKey

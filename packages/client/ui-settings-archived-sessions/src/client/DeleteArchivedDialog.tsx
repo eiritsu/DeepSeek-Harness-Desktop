@@ -12,8 +12,8 @@
  * widen what the confirmed run will delete.
  */
 
-import { useState } from 'react'
-import { Button, Modal, RiskConfirmation } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useState } from 'react'
+import { Button, Modal, RiskConfirmation } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ArchivedTranslate } from './locales.ts'
 import css from './ArchivedSessionsSection.module.css'
@@ -64,23 +64,33 @@ export function DeleteArchivedDialog({
   const [step, setStep] = useState<'scope' | 'confirm'>('scope')
   const [acknowledged, setAcknowledged] = useState(false)
   const { count, label } = scope
+  const handleConfirm = useCallback((): void => {
+    onConfirm(scope)
+  }, [onConfirm, scope])
+  const handleNext = useCallback((): void => {
+    setAcknowledged(false)
+    setStep('confirm')
+  }, [])
+  const scopeText = t(count === 1 ? 'deleteAll.scope.one' : 'deleteAll.scope', { n: count, scope: label })
+  const confirmCountKey = count === 1 ? 'deleteAll.confirm.one' : 'deleteAll.confirm'
+  const confirmLabel = progress === undefined
+    ? t(confirmCountKey, { n: count })
+    : t('deleteAll.pending', { done: progress.done, total: count })
   if (step === 'confirm') {
     return (
       <RiskConfirmation
         open
         title={t('deleteAll.title')}
-        description={t(count === 1 ? 'deleteAll.scope.one' : 'deleteAll.scope', { n: count, scope: label })}
+        description={scopeText}
         acknowledgeLabel={t(count === 1 ? 'deleteAll.acknowledge.one' : 'deleteAll.acknowledge', { n: count })}
         cancelLabel={t('cancel')}
         closeLabel={t('close')}
-        confirmLabel={progress === undefined
-          ? t(count === 1 ? 'deleteAll.confirm.one' : 'deleteAll.confirm', { n: count })
-          : t('deleteAll.pending', { done: progress.done, total: count })}
+        confirmLabel={confirmLabel}
         acknowledged={acknowledged}
         disabled={pending}
         onAcknowledgedChange={setAcknowledged}
         onCancel={onCancel}
-        onConfirm={() => { onConfirm(scope) }}
+        onConfirm={handleConfirm}
       />
     )
   }
@@ -100,17 +110,14 @@ export function DeleteArchivedDialog({
             variant="primary"
             className={css.confirmAction}
             disabled={pending || count === 0}
-            onClick={() => {
-              setAcknowledged(false)
-              setStep('confirm')
-            }}
+            onClick={handleNext}
           >
             {t('next')}
           </Button>
         </>
       )}
     >
-      <p className={css.confirmText}>{t(count === 1 ? 'deleteAll.scope.one' : 'deleteAll.scope', { n: count, scope: label })}</p>
+      <p className={css.confirmText}>{scopeText}</p>
     </Modal>
   )
 }

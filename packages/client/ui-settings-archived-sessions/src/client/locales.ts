@@ -85,7 +85,7 @@ export type ArchivedSessionsLocaleKey = keyof typeof zh
  */
 export type ArchivedTranslate = TranslateNS<'settings.archivedSessions'>
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Archived sessions settings section copy. */
     'settings.archivedSessions': ArchivedSessionsLocaleKey

@@ -1,9 +1,9 @@
 /** In-place edit-and-resend editor rendered in place of one user message. */
-import { memo, useLayoutEffect, useRef } from 'react'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { type ChangeEvent, memo, useCallback, useLayoutEffect, useRef } from 'react'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {
   InjectFace, PropsLocale, PropsRuntime, PropsStore,
-} from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { createTurnResendStore, TurnResendEdit, TurnResendOutcome } from './store.ts'
 import css from './TurnResendBody.module.css'
 
@@ -73,10 +73,27 @@ export const TurnResendBody = memo(function TurnResendBody({
     editor.style.height = 'auto'
     editor.style.height = `${String(editor.scrollHeight)}px`
   }, [edit?.text])
-  const close = (): void => {
+  const close = useCallback((): void => {
     actions.clear(sessionId)
     release()
-  }
+  }, [actions, release, sessionId])
+  const handleTextChange = useCallback((event: ChangeEvent<HTMLTextAreaElement>): void => {
+    actions.setText(sessionId, event.target.value)
+  }, [actions, sessionId])
+  const handleSave = useCallback((): void => {
+    if (edit === undefined) return
+    void (async () => {
+      actions.saving(sessionId, true)
+      actions.settle(sessionId, undefined)
+      try {
+        const settled = await submit(edit)
+        if (settled === undefined) close()
+        else actions.settle(sessionId, settled)
+      } finally {
+        actions.saving(sessionId, false)
+      }
+    })()
+  }, [actions, close, edit, sessionId, submit])
   // A click the Host answered without an edit shows the same surface form as a
   // notice: the reason, in place of the message, with only dismissal.
   if (edit === undefined) {
@@ -95,17 +112,7 @@ export const TurnResendBody = memo(function TurnResendBody({
     )
   }
   if (edit.startSeq !== matched.seq) return null
-  const save = async (): Promise<void> => {
-    actions.saving(sessionId, true)
-    actions.settle(sessionId, undefined)
-    try {
-      const settled = await submit(edit)
-      if (settled === undefined) close()
-      else actions.settle(sessionId, settled)
-    } finally {
-      actions.saving(sessionId, false)
-    }
-  }
+  const saveLabel = saving ? t('card.saving') : t('card.save')
   return (
     <div className={css.root} data-turn-resend-body>
       {edit.toolCalls.length === 0 ? null : (
@@ -119,7 +126,7 @@ export const TurnResendBody = memo(function TurnResendBody({
         aria-label={t('card.title')}
         value={edit.text}
         disabled={saving}
-        onChange={(event) => { actions.setText(sessionId, event.target.value) }}
+        onChange={handleTextChange}
       />
       {outcome === undefined ? null : (
         <div className={css.failure} role="alert" data-turn-resend-outcome={outcome.kind}>
@@ -132,8 +139,8 @@ export const TurnResendBody = memo(function TurnResendBody({
         </Button>
         {/* An uncertain attempt is never repeated under the same operation. */}
         {outcome?.kind === 'uncertain' ? null : (
-          <Button variant="primary" size="sm" disabled={saving} onClick={() => { void save() }}>
-            {saving ? t('card.saving') : t('card.save')}
+          <Button variant="primary" size="sm" disabled={saving} onClick={handleSave}>
+            {saveLabel}
           </Button>
         )}
       </div>

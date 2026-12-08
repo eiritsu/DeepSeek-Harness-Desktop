@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Modifier et renvoyer le tour",
+    "description": "Modifiez les tours récents de l'utilisateur et renvoyez-les dans la session."
+  }
+}

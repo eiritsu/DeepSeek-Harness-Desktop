@@ -18,13 +18,9 @@
 import { SharedModelCatalog } from './service.ts'
 import './events.ts'
 
-export { Config, DEFAULT_CATALOG_URL, DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_REFRESH_INTERVAL_MS, DEFAULT_REQUEST_TIMEOUT_MS, resolveConfig } from './config.ts'
-export type { ResolvedConfig } from './config.ts'
-export { EMPTY_FACTS } from './facts.ts'
+export type { Config, ResolvedConfig } from './config.ts'
 export type { ModelFacts, ModelFactsRequest, ModelFactsView } from './facts.ts'
-export { parseCatalogDocument } from './parse.ts'
 export type { CanonicalRecord, ChannelEfforts, ParsedCatalog } from './parse.ts'
-export { CatalogView, validateAliases } from './resolve.ts'
 export type { CatalogAlias } from './resolve.ts'
 
 declare module '@deepseek-ai/cordis' {
