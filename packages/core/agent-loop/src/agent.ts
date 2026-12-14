@@ -171,7 +171,9 @@ export class ReactLoopAgent implements Agent {
   }
 
   send(message: UserMessage, target: InboxTarget, wakeup: boolean): void {
-    if (!this.acceptingInput) throw new Error(`agent "${this.id}" is closing`)
+    if (!this.acceptingInput) {
+      throw /* plain-error: Lifecycle guard rejecting new queue input once agent teardown starts. */ new Error(`agent "${this.id}" is closing`)
+    }
     // Waking input cannot join an aborted activity, so it starts the next turn.
     // Captured before the insertion so a reentrant cancel from a splice observer cannot reclassify it.
     const wakingAfterAbort = wakeup && this.phase.kind !== 'idle' && this.phase.abort.signal.aborted

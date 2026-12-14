@@ -7,13 +7,13 @@
 
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { checkpointRowsOf, createLiveSession, MemorySessionDataService, restoreCheckpoint } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { createUserMessage, LlmRuntime } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, Message } from '@deepseek-ai/dsh-llm'
-import { type Session, type SessionEvent, SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
+import { type Session, type SessionEvent, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionProjectionRegistry, { type ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -47,7 +47,7 @@ async function harness(script: ConstructorParameters<typeof MockAdapter>[0]): Pr
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop)
   await ctx.plugin(SessionTurnEditResend)
   const turn = await ctx.sessionProjections.register(resendTurnProjectionDefinition)
   const journal = await ctx.sessionProjections.register(resendJournalProjectionDefinition)
@@ -663,7 +663,7 @@ describe('target selection', () => {
     prompt(agent, 'first question')
     await settle(agent)
     const state = turnStateOf(ctx, agent)
-    const checkpoint = ctx.sessionProjections.checkpoint(agent.session)
+    const checkpoint = checkpointRowsOf(ctx, agent.session)
     const row = checkpoint.resendTurn
     if (row === undefined || state.prompt === null) throw new Error('resendTurn projection is missing')
     checkpoint.resendTurn = {
@@ -679,13 +679,14 @@ describe('target selection', () => {
         },
       },
     }
-    expect(() => ctx.sessionProjections.restore(
-      checkpoint,
-      agent.session.snapshotEvents(),
-      SessionLogOffset(0),
-      agent.session.header,
-      agent.session.inheritedEventCount,
-    )).toThrow()
+    expect(() => resendTurnProjectionDefinition.stateSchema.parse(checkpoint.resendTurn?.val)).toThrow()
+    const restored = restoreCheckpoint(ctx, checkpoint, {
+      header: agent.session.header,
+      events: agent.session.snapshotEvents(),
+      inheritedEventCount: agent.session.inheritedEventCount,
+      eventState: 'shared-frozen',
+    })
+    expect(restored.checkpoint.resendTurn?.val).toEqual(state)
   })
 })
 

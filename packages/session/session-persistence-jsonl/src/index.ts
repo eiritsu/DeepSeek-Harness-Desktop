@@ -684,7 +684,9 @@ export class JsonlSessionPersistence extends SessionPersistence {
       const lockedDirectory = await lstat(dir)
       if (!lockedDirectory.isDirectory() || lockedDirectory.isSymbolicLink()
         || lockedDirectory.dev !== target.dev || lockedDirectory.ino !== target.ino) {
-        throw new Error(`session "${id}": storage directory changed while deletion was acquiring its writer lock`)
+        throw /* plain-error: Physical deletion safety check for path mutation during lock acquisition. */ new Error(
+          `session "${id}": storage directory changed while deletion was acquiring its writer lock`,
+        )
       }
       const generationNames = await this.generationNamesInDirectory(dir)
       if (generationNames.length === 0) throw new SessionPersistenceNotFoundError(id)
@@ -1744,7 +1746,9 @@ export class JsonlSessionPersistence extends SessionPersistence {
       if (selected !== undefined) matches.push(selected)
     }
     if (matches.length > 1) {
-      throw new Error(`duplicate JSONL session id "${id}" appears in multiple project directories`)
+      throw /* plain-error: Storage consistency guard refusing duplicate JSONL session ids. */ new Error(
+        `duplicate JSONL session id "${id}" appears in multiple project directories`,
+      )
     }
     signal?.throwIfAborted()
     return matches[0]
@@ -1765,14 +1769,18 @@ export class JsonlSessionPersistence extends SessionPersistence {
         throw error
       }
       if (!directory.isDirectory() || directory.isSymbolicLink()) {
-        throw new Error(`session "${id}": refusing to delete through a non-directory session path`)
+        throw /* plain-error: Physical deletion safety check refusing non-directory path. */ new Error(
+          `session "${id}": refusing to delete through a non-directory session path`,
+        )
       }
       if ((await this.generationNamesInDirectory(dir)).length > 0) {
         matches.push({ dir, dev: directory.dev, ino: directory.ino })
       }
     }
     if (matches.length > 1) {
-      throw new Error(`duplicate JSONL session id "${id}" appears in multiple project directories`)
+      throw /* plain-error: Storage consistency guard refusing duplicate JSONL session ids. */ new Error(
+        `duplicate JSONL session id "${id}" appears in multiple project directories`,
+      )
     }
     return matches[0]
   }

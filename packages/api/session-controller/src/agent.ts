@@ -187,7 +187,9 @@ export class ApiSessionAgentController {
    * @returns a Workspace admission released with the physical-delete outcome.
    */
   admitDelete(sessionId: SessionId): SessionDeleteAdmission {
-    if (this.deleting.has(sessionId)) throw new Error(`session "${sessionId}" is already being deleted`)
+    if (this.deleting.has(sessionId)) {
+      throw /* plain-error: Concurrent delete guard checked locally in controller. */ new Error(`session "${sessionId}" is already being deleted`)
+    }
     this.deleting.add(sessionId)
     let closed = false
     return {
@@ -230,7 +232,7 @@ export class ApiSessionAgentController {
   /** Create a fork child under this controller's lifecycle ownership. */
   async createOwned(options: CreateAgentOptions): Promise<Agent> {
     if (this.deleting.has(options.sessionId) || this.deleted.has(options.sessionId)) {
-      throw new Error(`session "${options.sessionId}" is being deleted`)
+      throw /* plain-error: Session deletion-in-progress guard preventing creation during removal. */ new Error(`session "${options.sessionId}" is being deleted`)
     }
     let creation = this.creations.get(options.sessionId)
     if (creation === undefined) {
@@ -457,6 +459,7 @@ export class ApiSessionAgentController {
       if (!await this.namesDirectory(observed.header.cwd, request.cwd)) {
         throw new ApiSessionCwdConflict(sessionId, request.cwd, observed.header.cwd)
       }
+      // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
       reusable = request.reusable(sessionId) && !observed.events.some(event => event.type === 'turn/start')
     }
     const composition = await this.composeAgent(request.agentPreset)
@@ -512,7 +515,7 @@ export class ApiSessionAgentController {
     }
   }
 
-  /** Whether no turn has started, by the predicate the preset registry's `select` enforces. */
+  /** Whether no turn has started or is running. */
   private isBlank(session: Session): boolean {
     const boundary = this.ctx.agents.turnBoundaryOf(session)
     return boundary.openTurnStartSeq === null && boundary.lastTurn === 0

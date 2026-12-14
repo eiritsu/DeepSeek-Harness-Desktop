@@ -310,13 +310,15 @@ export function validateAliases(aliases: readonly CatalogAlias[]): void {
     const separator = alias.canonicalId.indexOf('/')
     if (alias.modelId.trim() === '' || alias.ownedBy?.trim() === ''
       || separator < 1 || separator === alias.canonicalId.length - 1) {
-      throw new Error(
+      throw /* plain-error: Catalog alias validation caught by config loader. */ new Error(
         `a model catalog mapping needs a modelId and a qualified canonicalId, got "${alias.modelId}"`,
       )
     }
     const key = `${alias.ownedBy?.toLowerCase() ?? '*'}\u0000${alias.modelId.toLowerCase()}`
     if (claimed.has(key)) {
-      throw new Error(`model catalog mappings name "${alias.modelId}" twice for the same owner scope`)
+      throw /* plain-error: Duplicate catalog alias guard caught by config loader. */ new Error(
+        `model catalog mappings name "${alias.modelId}" twice for the same owner scope`,
+      )
     }
     claimed.add(key)
   }

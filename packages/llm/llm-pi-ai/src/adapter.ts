@@ -19,15 +19,20 @@ import type {
   ThinkingLevelMap,
   ThinkingLevel,
 } from '@earendil-works/pi-ai'
+import { estimateTextAndImageContentTokens } from '@earendil-works/pi-ai/utils/estimate'
 import {
   attributionHeaders,
   contentHasImage,
   LlmAdapter,
   LlmError,
+  offloadedImageText,
+  requestImageHandleText,
+  textOnlyImageText,
 } from '@deepseek-ai/dsh-llm'
 import type {
   GenerateOptions,
   ImageAttachmentAccess,
+  LlmImageRequestPricing,
   LlmModelInfo,
   LlmProviderInfo,
   LlmResolvedModelInfo,
@@ -37,7 +42,7 @@ import type {
   StreamChunk,
   ToolSchema,
 } from '@deepseek-ai/dsh-llm'
-import type { AttachmentStore, ImageAttachmentRef, ImageRequestTarget } from '@deepseek-ai/dsh-attachment'
+import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { brandString } from '@deepseek-ai/dsh-brand'
 // Type-only: the Context merge behind `ctx.get('modelCatalog')`, plus the fact
 // vocabulary this adapter reads one generation of.
@@ -579,7 +584,30 @@ export class PiAiAdapter extends LlmAdapter {
     super()
   }
 
-  override imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef): ImageRequestTarget {
+  override imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined {
+    const snapshot = this.current()
+    const selected = snapshot.models.getModel(provider, model)
+    if (selected === undefined) return undefined
+    if (!selected.input.includes('image')) {
+      return { priceImages: images => images.map(({ attachment }) => ({ visualTokens: 0, text: textOnlyImageText(attachment) })) }
+    }
+    const budget = resolveImageRequestBudget(selected, this.profileOf(snapshot, provider))
+    // pi-ai counts image occurrences independently of their encoded bytes.
+    const visualTokens = estimateTextAndImageContentTokens([{ type: 'image', mimeType: 'image/png', data: '' }])
+    return {
+      priceImages: (images) => {
+        const attachments = this.config.resolveAttachments?.()
+        return images.map(({ attachment, offloaded }) => {
+          const access = attachments === undefined ? undefined : this.config.resolveImageAccess?.(attachments, attachment)
+          if (offloaded) return { visualTokens: 0, text: offloadedImageText(attachment, access) }
+          const target = requestImageTarget(attachment, budget)
+          return { visualTokens, text: requestImageHandleText(attachment, target, access) }
+        })
+      },
+    }
+  }
+
+  override imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef) {
     const snapshot = this.current()
     const selected = this.modelOf(snapshot, provider, model)
     const profile = this.profileOf(snapshot, provider)

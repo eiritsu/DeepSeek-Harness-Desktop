@@ -1,4 +1,4 @@
-import { createLiveSession, createUnpublishedSession, MemorySessionDataService, unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { checkpointRowsOf, createLiveSession, createUnpublishedSession, MemorySessionDataService, unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { Context } from '@deepseek-ai/cordis'
 import { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, freezeMessage } from '@deepseek-ai/dsh-llm'
@@ -20,7 +20,7 @@ function unsupportedInbox(): Agent['inbox'] {
 }
 
 function inboxState(ctx: Context, session: SessionInterface): InboxProjectionState {
-  const row = ctx.sessionProjections.checkpoint(session).inbox
+  const row = checkpointRowsOf(ctx, session).inbox
   if (row === undefined || !row.val) throw new Error('inbox projection missing')
   return row.val as InboxProjectionState
 }
@@ -115,19 +115,19 @@ describe('ReactLoopInbox', () => {
 
     expect(first.nextTurn).toEqual([pending])
     expect(second.nextTurn).toEqual([pending])
-    expect(ctx.sessionProjections.snapshot(session).values.inbox).toEqual({
+    expect(ctx.sessionProjections.getProjections(session).values.inbox).toEqual({
       'next-turn': [pending],
       'next-step': [],
     })
-    const row = ctx.sessionProjections.checkpoint(session).inbox
+    const row = checkpointRowsOf(ctx, session).inbox
 
     await projection.dispose()
-    expect(ctx.sessionProjections.checkpoint(session)).toHaveProperty('inbox', row)
-    expect(ctx.sessionProjections.checkpoint(await createLiveSession(ctx, { id: brandString<SessionId>('inbox-after-registration-release') }))).not.toHaveProperty('inbox')
+    expect(checkpointRowsOf(ctx, session)).toHaveProperty('inbox', row)
+    expect(checkpointRowsOf(ctx, await createLiveSession(ctx, { id: brandString<SessionId>('inbox-after-registration-release') }))).not.toHaveProperty('inbox')
     expect(first.nextTurn).toEqual([pending])
     first.clear()
     expect(second.nextTurn).toEqual([])
-    expect(ctx.sessionProjections.snapshot(session).values.inbox).toBeUndefined()
+    expect(ctx.sessionProjections.getProjections(session).values.inbox).toBeUndefined()
   })
 
   it('rejects invalid durable coordinates and duplicate identities during reconstruction', async () => {
@@ -209,7 +209,7 @@ describe('ReactLoopInbox', () => {
     inbox.append('next-turn', pending)
 
     expect(observed).toEqual([pending])
-    expect(ctx.sessionProjections.snapshot(session).values.inbox).toEqual({
+    expect(ctx.sessionProjections.getProjections(session).values.inbox).toEqual({
       'next-turn': [pending], 'next-step': [],
     })
   })

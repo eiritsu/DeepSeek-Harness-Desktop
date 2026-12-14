@@ -108,7 +108,9 @@ function buildSyntaxHints(program: string, programLines: readonly string[], erro
  */
 export function formatTypeScriptSyntaxError(error: unknown, program: string, lineOffset: number): Error {
   if (!(error instanceof SyntaxError)) {
-    return error instanceof Error ? error : new Error(String(error))
+    return error instanceof Error
+      ? error
+      : /* plain-error: Normalizes non-Error thrown values from stripTypeScript fallback. */ new Error(String(error))
   }
   const stack = error.stack ?? ''
   const lineMatch = STACK_LINE_PREFIX_PATTERN.exec(stack)
@@ -128,5 +130,8 @@ export function formatTypeScriptSyntaxError(error: unknown, program: string, lin
   if (snippetLines.length > 0) parts.push(...snippetLines)
   parts.push('', `SyntaxError: ${error.message}`)
   if (hints.length > 0) parts.push(...hints)
-  return new SyntaxError(parts.join('\n'), { cause: error })
+  return /* plain-error: PTC execution classifies SyntaxError by instanceof/name for model diagnostics. */ new SyntaxError(
+    parts.join('\n'),
+    { cause: error },
+  )
 }

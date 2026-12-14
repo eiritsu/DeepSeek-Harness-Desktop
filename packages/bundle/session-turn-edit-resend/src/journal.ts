@@ -35,12 +35,16 @@ function settle(draft: ResendJournalDraft): ResendOperationRecord {
     case 'admitted':
     case 'uncertain':
       if (draft.messageId === undefined) {
-        throw new Error(`resend "${draft.operationId}" reached "${draft.outcome}" without a message identity`)
+        throw /* plain-error: Journal projection invariant; admitted outcome requires messageId. */ new Error(
+          `resend "${draft.operationId}" reached "${draft.outcome}" without a message identity`,
+        )
       }
       return { ...identity, outcome: draft.outcome, messageId: draft.messageId }
     case 'refused':
       if (draft.refusal === undefined) {
-        throw new Error(`resend "${draft.operationId}" is refused without a reason`)
+        throw /* plain-error: Journal projection invariant; refused outcome requires refusal code. */ new Error(
+          `resend "${draft.operationId}" is refused without a reason`,
+        )
       }
       return { ...identity, outcome: 'refused', refusal: draft.refusal }
     case 'failed':

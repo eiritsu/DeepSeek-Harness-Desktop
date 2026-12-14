@@ -33,7 +33,7 @@ export class WorkspaceArchiveError extends Error {
 }
 
 /** Physical Session deletion failed on the Host. */
-export class WorkspaceSessionDeleteError extends Error {
+export class WorkspaceSessionDeleteError extends /* plain-error: Client error wrapper preserving RPC code/message across callers. */ Error {
   override readonly name = 'WorkspaceSessionDeleteError'
 
   /** @param rpcError - Host business or folded carrier failure. */

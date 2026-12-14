@@ -88,7 +88,9 @@ function foldInboxSplice(state: InboxProjectionState, event: SessionEvent<'agent
     }
     const insertions = new Set<string>(inserted.map(message => message.id))
     for (const id of Object.keys(splice.replacements ?? {})) {
-      if (!insertions.has(id)) throw new Error(`resend "${id}" is not an inserted message`)
+      if (!insertions.has(id)) {
+        throw /* plain-error: Internal inbox invariant matching replacements to inserted ids. */ new Error(`resend "${id}" is not an inserted message`)
+      }
     }
     const { queues, removed } = spliceQueue(state.queues, splice, removedCount)
     const removedIds = removed.map(message => message.id)
@@ -391,12 +393,16 @@ export class ReactLoopInbox implements InboxContract {
     for (const message of target === 'next-turn'
       ? [...candidate, ...queues['next-step']]
       : [...queues['next-turn'], ...candidate]) {
-      if (ids.has(message.id)) throw new Error(`message "${message.id}" is already pending`)
+      if (ids.has(message.id)) {
+        throw /* plain-error: Internal inbox invariant rejecting duplicate pending message id. */ new Error(`message "${message.id}" is already pending`)
+      }
       ids.add(message.id)
     }
     const insertions = new Set<string>(inserted.map(message => message.id))
     for (const id of Object.keys(replacements ?? {})) {
-      if (!insertions.has(id)) throw new Error(`resend "${id}" is not an inserted message`)
+      if (!insertions.has(id)) {
+        throw /* plain-error: Internal inbox invariant matching replacements to splice payload. */ new Error(`resend "${id}" is not an inserted message`)
+      }
     }
     const outcome = discardRemoved && actualDeleteCount > 0 ? 'canceled' as const : undefined
     const splice: InboxSplice = {

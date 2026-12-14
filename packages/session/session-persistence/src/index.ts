@@ -240,7 +240,9 @@ export abstract class SessionPersistence extends Service {
    * @throws {SessionAlreadyOwnedError} while a local or cross-process writer owns the session.
    */
   delete(_id: SessionId): Promise<void> {
-    throw new Error('delete is not implemented by this persistence provider')
+    throw /* plain-error: Abstract default rejection for providers without physical deletion. */ new Error(
+      'delete is not implemented by this persistence provider',
+    )
   }
 }
 

@@ -89,9 +89,17 @@ function message(error: unknown): string {
  *   is not JSON.
  */
 async function readBoundedJson(response: Response, limit: number): Promise<unknown> {
-  if (!response.ok) throw new Error(`the model catalog returned HTTP ${response.status}`)
+  if (!response.ok) {
+    throw /* plain-error: Remote fetch failure caught and degraded cleanly by catalog loader. */ new Error(
+      `the model catalog returned HTTP ${response.status}`,
+    )
+  }
   const reader = response.body?.getReader()
-  if (reader === undefined) throw new Error('the model catalog returned no response body')
+  if (reader === undefined) {
+    throw /* plain-error: Empty fetch body failure caught and degraded by catalog loader. */ new Error(
+      'the model catalog returned no response body',
+    )
+  }
   const chunks: Uint8Array[] = []
   let size = 0
   while (true) {
@@ -100,7 +108,9 @@ async function readBoundedJson(response: Response, limit: number): Promise<unkno
     size += next.value.byteLength
     if (size > limit) {
       await reader.cancel()
-      throw new Error(`the model catalog response exceeded ${limit} bytes`)
+      throw /* plain-error: Response size limit check caught and degraded by catalog loader. */ new Error(
+        `the model catalog response exceeded ${limit} bytes`,
+      )
     }
     chunks.push(next.value)
   }

@@ -55,7 +55,8 @@ export function WorkspaceId(id: string): WorkspaceId {
  * session persistence — a definite miss only; storage faults propagate as
  * themselves.
  */
-export class WorkspaceUnknownSessionError extends Error {
+export class WorkspaceUnknownSessionError extends
+  /* plain-error: Domain error class checked by instanceof/name across controllers. */ Error {
   /**
    * @param sessionId - The unknown session id.
    * @param verb - The registry operation that named the session.
@@ -67,7 +68,8 @@ export class WorkspaceUnknownSessionError extends Error {
 }
 
 /** A Session could not be deleted because an active writer owns it. */
-export class WorkspaceSessionDeleteBusyError extends Error {
+export class WorkspaceSessionDeleteBusyError extends
+  /* plain-error: Domain error class checked by instanceof/name in deletion flow. */ Error {
   /** @param sessionId - Session blocked by a live writer. */
   constructor(readonly sessionId: SessionId) {
     super(`cannot delete session '${sessionId}': an active writer owns its write lock`)
@@ -79,7 +81,8 @@ export class WorkspaceSessionDeleteBusyError extends Error {
  * An archiveSession or deleteSession activity check found work through at
  * least one `workspace/session-activity` listener; `activity` names the work.
  */
-export class WorkspaceActiveSessionError extends Error {
+export class WorkspaceActiveSessionError extends
+  /* plain-error: Domain error class checked by instanceof/name across archive/delete callers. */ Error {
   /**
    * @param sessionId - The active session id.
    * @param activity - The reported activity, in listener order.
@@ -88,7 +91,7 @@ export class WorkspaceActiveSessionError extends Error {
   constructor(
     readonly sessionId: SessionId,
     readonly activity: readonly SessionActivity[],
-    operation: 'archive' | 'delete',
+    operation: 'archive' | 'delete' = 'archive',
   ) {
     super(`cannot ${operation} session '${sessionId}': the session is active (${activity.map(entry => entry.kind).join(', ')})`)
     this.name = 'WorkspaceActiveSessionError'

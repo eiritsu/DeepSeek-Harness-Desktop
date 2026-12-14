@@ -138,7 +138,9 @@ export function parseCatalogDocument(document: unknown): ParsedCatalog {
   const models = record(root?.models)
   const providers = record(root?.providers)
   if (models === undefined || providers === undefined) {
-    throw new Error('the model catalog document must carry both models and providers objects')
+    throw /* plain-error: Document parse failure caught and reported by catalog loader. */ new Error(
+      'the model catalog document must carry both models and providers objects',
+    )
   }
   const canonical: CanonicalRecord[] = []
   for (const [id, value] of Object.entries(models)) {
@@ -163,7 +165,11 @@ export function parseCatalogDocument(document: unknown): ParsedCatalog {
       ...reasoning === undefined ? {} : { reasoning },
     })
   }
-  if (canonical.length === 0) throw new Error('the model catalog document carries no usable canonical model record')
+  if (canonical.length === 0) {
+    throw /* plain-error: Empty catalog document check caught by catalog loader. */ new Error(
+      'the model catalog document carries no usable canonical model record',
+    )
+  }
   const channels: ChannelEfforts[] = []
   for (const [namespace, value] of Object.entries(providers)) {
     const provider = record(value)
