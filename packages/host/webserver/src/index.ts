@@ -386,9 +386,6 @@ async function writeResponse(res: ServerResponse, response: Response, head: bool
     await body?.cancel()
     return
   }
-  // Send the status and headers before the first body chunk arrives. The Web
-  // Worker tunnel has no socket and sends them with the first chunk.
-  if ((res as { socket?: unknown }).socket !== undefined) res.flushHeaders()
   const reader = body.getReader()
   const cancel = (): void => {
     // A rejected cancel means the body already failed; the pending read rejects with the same error.
@@ -409,11 +406,24 @@ async function writeResponse(res: ServerResponse, response: Response, head: bool
   }
   res.on('drain', wake)
   res.on('close', wake)
+  // Defer flushHeaders briefly so immediate bodies coalesce with status and
+  // headers in one write rather than splitting empty chunked headers on socket
+  // loopback, while delayed streams still expose headers before the first chunk.
+  const firstRead = reader.read()
+  let headerTimer: ReturnType<typeof setTimeout> | undefined
+  if ((res as { socket?: unknown }).socket !== undefined) {
+    headerTimer = setTimeout(() => {
+      if (!signal.aborted && !res.destroyed) res.flushHeaders()
+    }, 10)
+  }
   try {
-    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+    for (let chunk = await firstRead; !chunk.done; chunk = await reader.read()) {
+      clearTimeout(headerTimer)
+      headerTimer = undefined
       if (!res.write(chunk.value) && !signal.aborted) await new Promise<void>((resolve) => { resume = resolve })
     }
   } finally {
+    clearTimeout(headerTimer)
     signal.removeEventListener('abort', cancel)
     res.off('drain', wake)
     res.off('close', wake)
