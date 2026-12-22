@@ -110,7 +110,6 @@ Read these pages when the package-level contract is not enough. They move from t
 - [terminal service](../../terminal/terminal/README.md) — session operations, owner fencing, and cleanup semantics.
 - [terminal-bash backend](../../terminal/terminal-bash/README.md) — the shipped shell backend that provides sessions.
 - [jobs package map](../../jobs/README.md) — the background-job surface that collects and kills background sends.
-- [Persistent PTY Agent Note](../../../.agents/notes/implemented/feature/2026-07-16-persistent-pty-sessions.md) — the capability design and deferred boundaries.
 
 -----
 
@@ -126,7 +125,7 @@ The plugin contributes this fixed guidance section:
 ##### Terminal guidance
 
 ```markdown
-Use a terminal session only when work needs persistent terminal state or interactive stdin; prefer shell/read/write/edit for bounded one-shot operations. Track every terminal session id and close sessions that no longer matter. An inferred_idle or timeout result does not prove the foreground command exited.
+Always use the built-in bash tool first (including foreground commands, run_in_background jobs, and scripted/non-interactive SSH or remote operations with keys, sshpass, or expect); prefer bash/read/write/edit/glob/grep by default, and use terminal_open only as a last resort when work cannot be done without a persistent interactive TTY/REPL state. Track every terminal session id and close sessions that no longer matter. An inferred_idle or timeout result does not prove the foreground command exited.
 ```
 
 #### Token effect

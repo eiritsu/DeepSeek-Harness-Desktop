@@ -165,7 +165,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.systemPrompt.section({
     name: 'tool:pty',
     order: ctx.systemPrompt.getSectionOrder('TOOL_PTY'),
-    text: 'Use a terminal session only when work needs persistent terminal state or interactive stdin; prefer shell/read/write/edit for bounded one-shot operations. Track every terminal session id and close sessions that no longer matter. An inferred_idle or timeout result does not prove the foreground command exited.',
+    text: 'Always use the built-in bash tool first (including foreground commands, run_in_background jobs, and scripted/non-interactive SSH or remote operations with keys, sshpass, or expect); prefer bash/read/write/edit/glob/grep by default, and use terminal_open only as a last resort when work cannot be done without a persistent interactive TTY/REPL state. Track every terminal session id and close sessions that no longer matter. An inferred_idle or timeout result does not prove the foreground command exited.',
     retirement: 'The pty tool is no longer available. Its guidance no longer applies.',
   })
 

@@ -110,7 +110,6 @@ kind: "package-reference"
 - [terminal 服务](../../terminal/terminal/README.zh.md)——会话操作、所有者限制与清理语义。
 - [terminal-bash 后端](../../terminal/terminal-bash/README.zh.md)——提供会话的随附 shell 后端。
 - [jobs 包映射](../../jobs/README.zh.md)——收集与停止后台发送的后台任务接口面。
-- [持久 PTY Agent Note](../../../.agents/notes/implemented/feature/2026-07-16-persistent-pty-sessions.zh.md)——能力设计与暂缓边界。
 
 -----
 
@@ -126,7 +125,7 @@ kind: "package-reference"
 ##### 终端指引
 
 ```markdown
-Use a terminal session only when work needs persistent terminal state or interactive stdin; prefer shell/read/write/edit for bounded one-shot operations. Track every terminal session id and close sessions that no longer matter. An inferred_idle or timeout result does not prove the foreground command exited.
+Always use the built-in bash tool first (including foreground commands, run_in_background jobs, and scripted/non-interactive SSH or remote operations with keys, sshpass, or expect); prefer bash/read/write/edit/glob/grep by default, and use terminal_open only as a last resort when work cannot be done without a persistent interactive TTY/REPL state. Track every terminal session id and close sessions that no longer matter. An inferred_idle or timeout result does not prove the foreground command exited.
 ```
 
 #### Token 影响
